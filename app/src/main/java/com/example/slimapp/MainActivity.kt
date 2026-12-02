@@ -103,6 +103,18 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun formatCompactFileLabel(sc: FileShortcut?): String {
+        val name = sc?.displayName ?: ""
+        val dot = name.lastIndexOf('.')
+        if (dot > 0 && dot < name.length - 1) {
+            val ext = name.slice(dot + 1 until name.length)
+                .lowercase()
+                .filter { it.isLetterOrDigit() }
+            if (ext.isNotEmpty()) return "${ext}文件"
+        }
+        return "文件"
+    }
+
     private fun openFilePickerForSend() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -650,10 +662,11 @@ class MainActivity : Activity(), ChatServerListener {
             val bodyTv = TextView(this).apply {
                 text = when (msg.kind) {
                     MessageKind.RECALLED -> "已撤回"
-                    MessageKind.FILE -> "${msg.fileShortcut?.displayName ?: msg.text} (${msg.fileShortcut?.sizeBytes ?: 0L} B)"
+                    MessageKind.FILE -> formatCompactFileLabel(msg.fileShortcut)
                     MessageKind.TEXT -> msg.text
                 }
                 textSize = if (msg.kind == MessageKind.RECALLED) 13f else 14f
+                maxWidth = dp(140)
                 gravity = alignGravity(isServer)
                 setTextColor(
                     when {
@@ -752,6 +765,7 @@ class MainActivity : Activity(), ChatServerListener {
                 text = "加载预览中..."
                 textSize = 12f
                 maxLines = 6
+                maxWidth = dp(140)
                 setTextColor(Color.parseColor("#374151"))
                 setBackgroundColor(Color.parseColor("#F3F4F6"))
                 setPadding(12, 10, 12, 10)

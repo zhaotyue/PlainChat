@@ -12,6 +12,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -39,14 +40,20 @@ class LocalChatServer(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val workerPool = Executors.newCachedThreadPool()
     private val running = AtomicBoolean(false)
+    private val uploadDir = File(appContext.cacheDir, "web_uploads").apply { mkdirs() }
 
     private var httpServerSocket: ServerSocket? = null
     private var httpsServerSocket: ServerSocket? = null
 
+    @Volatile
     var httpPort: Int = 8080
         private set
+
+    @Volatile
     var httpsPort: Int = 8443
         private set
+
+    @Volatile
     var httpsEnabled: Boolean = false
         private set
 
@@ -64,34 +71,36 @@ class LocalChatServer(
     fun start(preferredHttpPort: Int = 8080, preferredHttpsPort: Int = 8443) {
         if (running.getAndSet(true)) return
 
-        val httpSock = bindServerSocket(preferredHttpPort)
-        httpServerSocket = httpSock
-        httpPort = httpSock?.localPort ?: 0
+        workerPool.execute {
+            val httpSock = bindServerSocket(preferredHttpPort)
+            httpServerSocket = httpSock
+            httpPort = httpSock?.localPort ?: 0
 
-        val sslFactory = LocalTlsConfig.createServerSocketFactory(appContext)
-        if (sslFactory != null) {
-            val rawSsl = runCatching {
-                val s = sslFactory.createServerSocket() as javax.net.ssl.SSLServerSocket
-                s.reuseAddress = true
-                s.bind(InetSocketAddress(preferredHttpsPort), 64)
-                s
-            }.getOrNull()
-            httpsServerSocket = rawSsl
-            httpsPort = rawSsl?.localPort ?: 0
-            httpsEnabled = rawSsl != null
-        } else {
-            httpsServerSocket = null
-            httpsPort = 0
-            httpsEnabled = false
-        }
+            val sslFactory = LocalTlsConfig.createServerSocketFactory(appContext)
+            if (sslFactory != null) {
+                val rawSsl = runCatching {
+                    val s = sslFactory.createServerSocket() as javax.net.ssl.SSLServerSocket
+                    s.reuseAddress = true
+                    s.bind(InetSocketAddress(preferredHttpsPort), 64)
+                    s
+                }.getOrNull()
+                httpsServerSocket = rawSsl
+                httpsPort = rawSsl?.localPort ?: 0
+                httpsEnabled = rawSsl != null
+            } else {
+                httpsServerSocket = null
+                httpsPort = 0
+                httpsEnabled = false
+            }
 
-        if (httpSock != null) {
-            workerPool.execute { acceptLoop(httpSock) }
+            if (httpSock != null) {
+                workerPool.execute { acceptLoop(httpSock) }
+            }
+            httpsServerSocket?.let { sslSock ->
+                workerPool.execute { acceptLoop(sslSock) }
+            }
+            notifyUi()
         }
-        httpsServerSocket?.let { sslSock ->
-            workerPool.execute { acceptLoop(sslSock) }
-        }
-        notifyUi()
     }
 
     fun stop() {
@@ -229,6 +238,7 @@ class LocalChatServer(
 
     fun clearAllCache() {
         store.clearCacheAndHistory()
+        uploadDir.listFiles()?.forEach { it.deleteRecursively() }
         broadcastJson(JSONObject().apply {
             put("type", "cache_cleared")
         })
@@ -299,6 +309,10 @@ class LocalChatServer(
                     out.flush()
                 }
 
+                method == "POST" && decodedPath == "/api/upload" -> {
+                    handleWebFileUpload(rawIn, headers, out)
+                }
+
                 method == "GET" && decodedPath.startsWith("/api/file/") -> {
                     val fileId = decodedPath.removePrefix("/api/file/").trim()
                     handleFileDownload(fileId, headers, out, methodOnlyHead = false)
@@ -317,6 +331,98 @@ class LocalChatServer(
                 }
             }
         }
+    }
+
+    private fun handleWebFileUpload(
+        rawIn: BufferedInputStream,
+        headers: Map<String, String>,
+        out: OutputStream
+    ) {
+        val devId = headers["x-device-id"]?.trim().orEmpty()
+        val dev = if (devId.isNotEmpty()) store.getDevice(devId) else null
+        if (dev == null || dev.status != AuthStatus.APPROVED) {
+            val err = JSONObject().put("ok", false).put("error", "unauthorized").toString().toByteArray(Charsets.UTF_8)
+            writeHttpResponse(out, 403, "Forbidden", "application/json; charset=utf-8", err.size.toLong(), false)
+            out.write(err)
+            out.flush()
+            return
+        }
+
+        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+        val maxUploadBytes = 512L * 1024L * 1024L
+        if (contentLength <= 0L || contentLength > maxUploadBytes) {
+            val err = JSONObject().put("ok", false).put("error", "invalid_size").toString().toByteArray(Charsets.UTF_8)
+            writeHttpResponse(out, 400, "Bad Request", "application/json; charset=utf-8", err.size.toLong(), false)
+            out.write(err)
+            out.flush()
+            return
+        }
+
+        val encodedName = headers["x-file-name"] ?: ""
+        val decodedName = runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName).trim()
+        val finalName = decodedName.ifEmpty { "网页文件" }
+        val mime = headers["x-file-mime"]?.trim().orEmpty().ifEmpty {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(finalName.substringAfterLast('.', "").lowercase())
+                ?: "application/octet-stream"
+        }
+
+        val fileId = UUID.randomUUID().toString()
+        val outFile = File(uploadDir, "$fileId.bin")
+        var written = 0L
+        FileOutputStream(outFile).use { fos ->
+            val buf = ByteArray(16384)
+            while (written < contentLength) {
+                val toRead = minOf(buf.size.toLong(), contentLength - written).toInt()
+                val n = rawIn.read(buf, 0, toRead)
+                if (n <= 0) break
+                fos.write(buf, 0, n)
+                written += n.toLong()
+            }
+            fos.flush()
+        }
+
+        if (written <= 0L) {
+            outFile.delete()
+            val err = JSONObject().put("ok", false).put("error", "empty_stream").toString().toByteArray(Charsets.UTF_8)
+            writeHttpResponse(out, 400, "Bad Request", "application/json; charset=utf-8", err.size.toLong(), false)
+            out.write(err)
+            out.flush()
+            return
+        }
+
+        val shortcut = FileShortcut(
+            fileId = fileId,
+            displayName = finalName,
+            sourceUriOrPath = Uri.fromFile(outFile).toString(),
+            sizeBytes = written,
+            mimeType = mime,
+            lastModified = System.currentTimeMillis()
+        )
+        store.registerShortcut(shortcut)
+        val msg = ChatMessage(
+            msgId = UUID.randomUUID().toString(),
+            peerDeviceId = dev.deviceId,
+            peerDeviceName = dev.deviceName,
+            senderSide = SenderSide.WEB,
+            kind = MessageKind.FILE,
+            text = finalName,
+            timestamp = System.currentTimeMillis(),
+            fileShortcut = shortcut
+        )
+        store.appendMessage(msg)
+        broadcastJson(JSONObject().apply {
+            put("type", "message")
+            put("message", msg.toJson())
+        })
+        notifyUi()
+
+        val respBody = JSONObject().apply {
+            put("ok", true)
+            put("msgId", msg.msgId)
+        }.toString().toByteArray(Charsets.UTF_8)
+        writeHttpResponse(out, 200, "OK", "application/json; charset=utf-8", respBody.size.toLong(), false)
+        out.write(respBody)
+        out.flush()
     }
 
     private fun handleFileDownload(

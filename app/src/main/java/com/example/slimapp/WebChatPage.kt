@@ -1,0 +1,435 @@
+package com.example.slimapp
+
+object WebChatPage {
+
+    fun buildHtml(appName: String): String {
+        val safeTitle = appName
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+        return """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>$safeTitle - 文件助手</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f2f4f7; color: #1f2328; height: 100vh; display: flex; flex-direction: column; }
+  .topbar { background: #1f2328; color: #fff; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .topbar-title { font-size: 15px; font-weight: 600; }
+  .status-pill { font-size: 12px; padding: 3px 8px; border-radius: 12px; background: #374151; }
+  .status-ok { background: #166534; }
+  .status-warn { background: #92400e; }
+  .device-bar { background: #ffffff; border-bottom: 1px solid #e5e7eb; padding: 8px 14px; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .device-bar input { flex: 1; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
+  .device-bar button { padding: 6px 10px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
+  .chat-list { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .msg-row { display: flex; flex-direction: column; max-width: 78%; }
+  .msg-row.server { align-self: flex-end; align-items: flex-end; }
+  .msg-row.web { align-self: flex-start; align-items: flex-start; }
+  .msg-meta { font-size: 11px; color: #6b7280; margin-bottom: 3px; }
+  .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; user-select: none; cursor: pointer; }
+  .msg-row.server .bubble { background: #2563eb; color: #ffffff; border-bottom-right-radius: 3px; }
+  .msg-row.web .bubble { background: #ffffff; color: #1f2328; border: 1px solid #e5e7eb; border-bottom-left-radius: 3px; }
+  .recalled { font-style: italic; opacity: 0.72; font-size: 13px; }
+  .file-card { margin-top: 4px; font-size: 12px; opacity: 0.9; }
+  .preview-box { margin-top: 6px; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
+  .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; gap: 8px; }
+  .input-bar input { flex: 1; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+  .input-bar button { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
+  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
+  .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
+  .modal-card button.danger { color: #b91c1c; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-title">$safeTitle 文件助手</div>
+    <div id="connBadge" class="status-pill status-warn">连接中...</div>
+  </div>
+  <div class="device-bar">
+    <span>设备名:</span>
+    <input id="deviceNameInput" type="text" maxlength="32" placeholder="输入本机设备名称" />
+    <button id="saveNameBtn" type="button">更新</button>
+  </div>
+  <div id="chatList" class="chat-list"></div>
+  <div class="input-bar">
+    <input id="msgInput" type="text" placeholder="输入消息..." />
+    <button id="sendBtn" type="button">发送</button>
+  </div>
+
+  <div id="actionModal" class="modal-mask">
+    <div class="modal-card">
+      <div id="modalTitle" style="font-weight:600;font-size:14px;">消息操作</div>
+      <button id="actPreview" type="button" style="display:none;">预览内容</button>
+      <button id="actDownload" type="button" style="display:none;">下载文件（支持断点续传）</button>
+      <button id="actRecall" type="button">撤回</button>
+      <button id="actDelete" type="button" class="danger">删除</button>
+      <button id="actClose" type="button">取消</button>
+    </div>
+  </div>
+
+<script>
+(function() {
+  const DEVICE_ID_KEY = "plainchat_web_device_id_v1";
+  const DEVICE_NAME_KEY = "plainchat_web_device_name_v1";
+
+  let deviceId = localStorage.getItem(DEVICE_ID_KEY);
+  if (!deviceId) {
+    deviceId = "web_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
+    localStorage.setItem(DEVICE_ID_KEY, deviceId);
+  }
+  let deviceName = localStorage.getItem(DEVICE_NAME_KEY) || ("浏览器-" + deviceId.slice(-4));
+  localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+
+  const nameInput = document.getElementById("deviceNameInput");
+  nameInput.value = deviceName;
+
+  let authStatus = "PENDING";
+  let messages = [];
+  let ws = null;
+  let reconnectTimer = null;
+  let reconnectDelay = 1000;
+  let activeMsg = null;
+
+  const connBadge = document.getElementById("connBadge");
+  const chatList = document.getElementById("chatList");
+  const msgInput = document.getElementById("msgInput");
+  const actionModal = document.getElementById("actionModal");
+
+  function setStatus(text, cls) {
+    connBadge.textContent = text;
+    connBadge.className = "status-pill " + (cls || "");
+  }
+
+  function connectWs() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const url = proto + "//" + location.host + "/";
+    setStatus("连接中...", "status-warn");
+
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      scheduleReconnect();
+      return;
+    }
+
+    ws.onopen = function() {
+      reconnectDelay = 1000;
+      setStatus("已连接", "status-ok");
+      ws.send(JSON.stringify({
+        type: "hello",
+        deviceId: deviceId,
+        deviceName: deviceName
+      }));
+    };
+
+    ws.onmessage = function(ev) {
+      let data = null;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || !data.type) return;
+
+      if (data.type === "auth_state") {
+        authStatus = data.status || "PENDING";
+        if (data.deviceName) {
+          deviceName = data.deviceName;
+          localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+          nameInput.value = deviceName;
+        }
+        if (authStatus === "PENDING") setStatus("等待手机授权", "status-warn");
+        else if (authStatus === "REVOKED") setStatus("授权已撤销，请重新配对", "status-warn");
+        else if (authStatus === "APPROVED") setStatus("已授权连接", "status-ok");
+        renderMessages();
+      } else if (data.type === "device_renamed") {
+        if (data.deviceName) {
+          deviceName = data.deviceName;
+          localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+          nameInput.value = deviceName;
+        }
+        renderMessages();
+      } else if (data.type === "snapshot") {
+        authStatus = "APPROVED";
+        if (data.deviceName) {
+          deviceName = data.deviceName;
+          localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+          nameInput.value = deviceName;
+        }
+        messages = Array.isArray(data.messages) ? data.messages : [];
+        setStatus("已授权连接", "status-ok");
+        renderMessages();
+      } else if (data.type === "message") {
+        if (data.message && !data.message.deleted) {
+          const idx = messages.findIndex(m => m.msgId === data.message.msgId);
+          if (idx >= 0) messages[idx] = data.message;
+          else messages.push(data.message);
+          renderMessages();
+        }
+      } else if (data.type === "recalled") {
+        if (data.message) {
+          const idx = messages.findIndex(m => m.msgId === data.message.msgId);
+          if (idx >= 0) messages[idx] = data.message;
+          renderMessages();
+        }
+      } else if (data.type === "deleted") {
+        if (data.msgId) {
+          messages = messages.filter(m => m.msgId !== data.msgId);
+          renderMessages();
+        }
+      } else if (data.type === "cache_cleared") {
+        messages = [];
+        renderMessages();
+      }
+    };
+
+    ws.onclose = function() {
+      setStatus("已断开，自动重连...", "status-warn");
+      scheduleReconnect();
+    };
+
+    ws.onerror = function() {
+      try { ws.close(); } catch (e) {}
+    };
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(function() {
+      reconnectTimer = null;
+      connectWs();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 1.5, 8000);
+  }
+
+  function canPreviewFile(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    return mime.startsWith("image/") ||
+      mime.startsWith("text/") ||
+      mime === "application/pdf" ||
+      name.endsWith(".pdf") ||
+      name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".json") || name.endsWith(".log") ||
+      name.endsWith(".docx") || name.endsWith(".xlsx");
+  }
+
+  async function renderInlinePreview(container, sc) {
+    container.innerHTML = "加载预览中...";
+    const url = "/api/file/" + encodeURIComponent(sc.fileId);
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+
+    try {
+      if (mime.startsWith("image/")) {
+        const img = document.createElement("img");
+        img.src = url;
+        container.innerHTML = "";
+        container.appendChild(img);
+      } else if (mime === "application/pdf" || name.endsWith(".pdf")) {
+        const iframe = document.createElement("iframe");
+        iframe.src = url;
+        iframe.style.width = "100%";
+        iframe.style.height = "180px";
+        iframe.style.border = "none";
+        container.innerHTML = "";
+        container.appendChild(iframe);
+      } else if (mime.startsWith("text/") || name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".json") || name.endsWith(".log")) {
+        const resp = await fetch(url);
+        const txt = await resp.text();
+        container.textContent = txt.slice(0, 3000) + (txt.length > 3000 ? "\n...(已截断)" : "");
+      } else {
+        container.textContent = "该文档支持下载或使用本地应用打开：" + sc.displayName;
+      }
+    } catch (e) {
+      container.textContent = "预览失败，请尝试下载文件";
+    }
+  }
+
+  async function downloadWithResume(sc) {
+    const url = "/api/file/" + encodeURIComponent(sc.fileId);
+    let offset = 0;
+    const chunks = [];
+    while (true) {
+      const headers = {};
+      if (offset > 0) headers["Range"] = "bytes=" + offset + "-";
+      const resp = await fetch(url, { headers: headers });
+      if (!resp.ok && resp.status !== 206) break;
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      if (buf.length === 0) break;
+      chunks.push(buf);
+      offset += buf.length;
+      if (sc.sizeBytes > 0 && offset >= sc.sizeBytes) break;
+      if (resp.status === 200) break;
+    }
+    const blob = new Blob(chunks, { type: sc.mimeType || "application/octet-stream" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = sc.displayName || "download.bin";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  function renderMessages() {
+    chatList.innerHTML = "";
+    if (authStatus !== "APPROVED") {
+      const tip = document.createElement("div");
+      tip.style.cssText = "text-align:center;color:#6b7280;margin-top:32px;font-size:14px;";
+      tip.textContent = authStatus === "REVOKED"
+        ? "当前设备授权已被移除，请在手机端重新授权后刷新或等待连接。"
+        : "设备尚未通过手机端授权，请在手机端确认接入。";
+      chatList.appendChild(tip);
+      return;
+    }
+
+    messages.forEach(function(m) {
+      const side = (m.senderSide === "SERVER") ? "server" : "web";
+      const row = document.createElement("div");
+      row.className = "msg-row " + side;
+
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      meta.textContent = (side === "server") ? "手机服务端" : (m.peerDeviceName || "网页设备");
+      row.appendChild(meta);
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+
+      if (m.kind === "RECALLED") {
+        const sp = document.createElement("span");
+        sp.className = "recalled";
+        sp.textContent = m.text || "已撤回";
+        bubble.appendChild(sp);
+      } else {
+        const txtDiv = document.createElement("div");
+        txtDiv.textContent = m.text || "";
+        bubble.appendChild(txtDiv);
+
+        if (m.kind === "FILE" && m.fileShortcut) {
+          const fInfo = document.createElement("div");
+          fInfo.className = "file-card";
+          fInfo.textContent = "文件: " + m.fileShortcut.displayName + " (" + (m.fileShortcut.sizeBytes || 0) + " B)";
+          bubble.appendChild(fInfo);
+
+          if (canPreviewFile(m.fileShortcut)) {
+            const pBox = document.createElement("div");
+            pBox.className = "preview-box";
+            bubble.appendChild(pBox);
+            renderInlinePreview(pBox, m.fileShortcut);
+          }
+        }
+      }
+
+      let pressTimer = null;
+      const openMenu = function(e) {
+        e.preventDefault();
+        activeMsg = m;
+        document.getElementById("modalTitle").textContent = "操作消息";
+        const hasFile = (m.kind === "FILE" && m.fileShortcut);
+        document.getElementById("actPreview").style.display = hasFile ? "block" : "none";
+        document.getElementById("actDownload").style.display = hasFile ? "block" : "none";
+        actionModal.style.display = "flex";
+      };
+
+      bubble.addEventListener("contextmenu", openMenu);
+      bubble.addEventListener("touchstart", function(e) {
+        pressTimer = setTimeout(() => openMenu(e), 550);
+      });
+      bubble.addEventListener("touchend", function() {
+        if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      });
+
+      row.appendChild(bubble);
+      chatList.appendChild(row);
+    });
+
+    chatList.scrollTop = chatList.scrollHeight;
+  }
+
+  document.getElementById("saveNameBtn").addEventListener("click", function() {
+    const val = nameInput.value.trim();
+    if (!val) return;
+    deviceName = val;
+    localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "hello", deviceId: deviceId, deviceName: deviceName }));
+    }
+  });
+
+  function sendCurrentText() {
+    const txt = msgInput.value.trim();
+    if (!txt) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN || authStatus !== "APPROVED") return;
+    ws.send(JSON.stringify({ type: "send_text", text: txt }));
+    msgInput.value = "";
+  }
+
+  document.getElementById("sendBtn").addEventListener("click", sendCurrentText);
+  msgInput.addEventListener("keydown", function(e) {
+    if (e.key === "Enter") sendCurrentText();
+  });
+
+  document.getElementById("actClose").addEventListener("click", function() {
+    actionModal.style.display = "none";
+    activeMsg = null;
+  });
+
+  document.getElementById("actRecall").addEventListener("click", function() {
+    if (activeMsg && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "recall", msgId: activeMsg.msgId }));
+    }
+    actionModal.style.display = "none";
+  });
+
+  document.getElementById("actDelete").addEventListener("click", function() {
+    if (activeMsg && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "delete", msgId: activeMsg.msgId }));
+    }
+    actionModal.style.display = "none";
+  });
+
+  document.getElementById("actDownload").addEventListener("click", function() {
+    if (activeMsg && activeMsg.fileShortcut) {
+      downloadWithResume(activeMsg.fileShortcut);
+    }
+    actionModal.style.display = "none";
+  });
+
+  document.getElementById("actPreview").addEventListener("click", function() {
+    if (activeMsg && activeMsg.fileShortcut) {
+      window.open("/api/file/" + encodeURIComponent(activeMsg.fileShortcut.fileId), "_blank");
+    }
+    actionModal.style.display = "none";
+  });
+
+  connectWs();
+})();
+</script>
+</body>
+</html>
+        """.trimIndent()
+    }
+}
+        """.trimIndent()
+    }
+}
+        """.trimIndent()
+    }
+}
+        """.trimIndent()
+    }
+}
+        """.trimIndent()
+    }
+}
+        """.trimIndent()
+    }
+}

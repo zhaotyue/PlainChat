@@ -27,7 +27,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
-import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -298,13 +297,12 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private fun launchSystemInstaller(apkFile: File) {
-        val authority = "$packageName.fileprovider"
-        val contentUri = runCatching {
-            FileProvider.getUriForFile(this, authority, apkFile)
-        }.getOrElse {
-            Toast.makeText(this, "安装包路径授权失败，请检查 FileProvider 配置", Toast.LENGTH_SHORT).show()
-            return
-        }
+        val authority = "$packageName.apkcache"
+        val contentUri = Uri.Builder()
+            .scheme("content")
+            .authority(authority)
+            .appendPath(apkFile.name)
+            .build()
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(contentUri, "application/vnd.android.package-archive")

@@ -28,8 +28,22 @@ import android.widget.VideoView
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class MainActivity : Activity(), ChatServerListener {
+
+    private data class BubbleTheme(val bgColor: Int, val textColor: Int)
+
+    private val webPalette = listOf(
+        BubbleTheme(Color.parseColor("#E0F2FE"), Color.parseColor("#0C4A6E")),
+        BubbleTheme(Color.parseColor("#DCFCE7"), Color.parseColor("#14532D")),
+        BubbleTheme(Color.parseColor("#FEF3C7"), Color.parseColor("#78350F")),
+        BubbleTheme(Color.parseColor("#EDE9FE"), Color.parseColor("#4C1D95")),
+        BubbleTheme(Color.parseColor("#FCE7F3"), Color.parseColor("#831843")),
+        BubbleTheme(Color.parseColor("#CCFBF1"), Color.parseColor("#134E4A")),
+        BubbleTheme(Color.parseColor("#FFEDD5"), Color.parseColor("#7C2D12")),
+        BubbleTheme(Color.parseColor("#E0E7FF"), Color.parseColor("#312E81"))
+    )
 
     private val ioPool = Executors.newCachedThreadPool { r ->
         Thread(r, "PlainChat-IO").apply { isDaemon = true }
@@ -102,6 +116,18 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun getBubbleTheme(msg: ChatMessage): BubbleTheme {
+        if (msg.kind == MessageKind.RECALLED) {
+            return BubbleTheme(Color.parseColor("#E5E7EB"), Color.parseColor("#6B7280"))
+        }
+        if (msg.senderSide == SenderSide.SERVER) {
+            return BubbleTheme(Color.parseColor("#2563EB"), Color.WHITE)
+        }
+        val key = msg.peerDeviceId.ifBlank { msg.peerDeviceName }.ifBlank { "web_default" }
+        val idx = abs(key.hashCode()) % webPalette.size
+        return webPalette[idx]
+    }
 
     private fun formatCompactFileLabel(sc: FileShortcut?): String {
         val name = sc?.displayName ?: ""
@@ -603,6 +629,8 @@ class MainActivity : Activity(), ChatServerListener {
 
         msgs.forEach { msg ->
             val isServer = msg.senderSide == SenderSide.SERVER
+            val theme = getBubbleTheme(msg)
+
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = alignGravity(isServer)
@@ -629,13 +657,7 @@ class MainActivity : Activity(), ChatServerListener {
                 gravity = alignGravity(isServer)
                 background = GradientDrawable().apply {
                     cornerRadius = 22f
-                    setColor(
-                        when {
-                            msg.kind == MessageKind.RECALLED -> Color.parseColor("#E5E7EB")
-                            isServer -> Color.parseColor("#2563EB")
-                            else -> Color.parseColor("#FFFFFF")
-                        }
-                    )
+                    setColor(theme.bgColor)
                 }
                 setPadding(24, 18, 24, 18)
                 layoutParams = LinearLayout.LayoutParams(
@@ -668,13 +690,7 @@ class MainActivity : Activity(), ChatServerListener {
                 textSize = if (msg.kind == MessageKind.RECALLED) 13f else 14f
                 maxWidth = dp(140)
                 gravity = alignGravity(isServer)
-                setTextColor(
-                    when {
-                        msg.kind == MessageKind.RECALLED -> Color.parseColor("#6B7280")
-                        isServer -> Color.WHITE
-                        else -> Color.parseColor("#1F2328")
-                    }
-                )
+                setTextColor(theme.textColor)
             }
             bubble.addView(bodyTv)
 

@@ -27,6 +27,9 @@ import android.widget.Toast
 import android.widget.VideoView
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -60,6 +63,8 @@ class MainActivity : Activity(), ChatServerListener {
     private lateinit var etMessage: EditText
 
     private val hiddenDeviceKeys = LinkedHashSet<String>()
+    private val seenTimeMap = LinkedHashMap<String, Long>()
+    private val timeFormatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private val pickFileRequestCode = 1001
     private val saveFileRequestCode = 1002
@@ -118,6 +123,28 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun formatMessageTime(msg: ChatMessage): String {
+        val rawTs = runCatching {
+            val prop = msg.javaClass.methods.firstOrNull {
+                it.parameterCount == 0 && it.name in listOf("getTimestamp", "getCreatedAt", "getSentAt", "getTimeMs")
+            }
+            val v = prop?.invoke(msg)
+            when (v) {
+                is Long -> v
+                is Int -> v.toLong()
+                is Number -> v.toLong()
+                else -> null
+            }
+        }.getOrNull()
+
+        val ts = if (rawTs != null && rawTs > 0L) {
+            rawTs
+        } else {
+            seenTimeMap.getOrPut(msg.msgId) { System.currentTimeMillis() }
+        }
+        return runCatching { timeFormatter.format(Date(ts)) }.getOrDefault("")
+    }
 
     private fun getThemeBySender(senderSide: SenderSide, peerDeviceId: String, peerDeviceName: String): BubbleTheme {
         if (senderSide == SenderSide.SERVER) {
@@ -191,6 +218,7 @@ class MainActivity : Activity(), ChatServerListener {
                 runIo {
                     server.clearAllCache()
                     runOnUiThread {
+                        seenTimeMap.clear()
                         Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -573,11 +601,11 @@ class MainActivity : Activity(), ChatServerListener {
         val list = store.listDevices()
 
         val serverHidden = hiddenDeviceKeys.contains("SERVER")
-        val serverTheme = getThemeBySender(SenderSide.SERVER, "", "手机服务端")
+        val serverTheme = getThemeBySender(SenderSide.SERVER, "", "服务端")
         val serverChip = TextView(this).apply {
             val eye = if (serverHidden) "🙈" else "👁"
             val hiddenTag = if (serverHidden) " [已隐藏]" else ""
-            text = "$eye 手机服务端$hiddenTag"
+            text = "$eye 服务端$hiddenTag"
             textSize = 12f
             alpha = if (serverHidden) 0.58f else 1.0f
             setTextColor(serverTheme.textColor)
@@ -593,7 +621,7 @@ class MainActivity : Activity(), ChatServerListener {
                 marginEnd = 14
             }
             setOnClickListener {
-                toggleDeviceHidden("SERVER", "手机服务端")
+                toggleDeviceHidden("SERVER", "服务端")
             }
         }
         deviceStrip.addView(serverChip)
@@ -712,9 +740,10 @@ class MainActivity : Activity(), ChatServerListener {
         visibleMsgs.forEach { msg ->
             val isServer = msg.senderSide == SenderSide.SERVER
             val devKey = getMsgDeviceKey(msg)
-            val senderText = if (isServer) "手机服务端" else msg.peerDeviceName
+            val senderText = if (isServer) "服务端" else msg.peerDeviceName
             val senderTheme = getThemeBySender(msg.senderSide, msg.peerDeviceId, msg.peerDeviceName)
             val bubbleTheme = getBubbleTheme(msg)
+            val timeText = formatMessageTime(msg)
 
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -728,6 +757,19 @@ class MainActivity : Activity(), ChatServerListener {
                 layoutParams = lp
             }
 
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = if (isServer) Gravity.END else Gravity.START
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = 6
+                    gravity = alignGravity(isServer)
+                }
+                layoutParams = lp
+            }
+
             val senderLabel = TextView(this).apply {
                 text = "👁 $senderText"
                 textSize = 11f
@@ -737,19 +779,30 @@ class MainActivity : Activity(), ChatServerListener {
                     setColor(senderTheme.bgColor)
                 }
                 setPadding(14, 4, 14, 4)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = 6
-                    gravity = alignGravity(isServer)
-                }
-                layoutParams = lp
                 setOnClickListener {
                     toggleDeviceHidden(devKey, senderText)
                 }
             }
-            row.addView(senderLabel)
+
+            val timeTv = TextView(this).apply {
+                text = timeText
+                textSize = 11f
+                setTextColor(Color.parseColor("#6B7280"))
+                if (isServer) {
+                    setPadding(0, 4, 8, 4)
+                } else {
+                    setPadding(8, 4, 0, 4)
+                }
+            }
+
+            if (isServer) {
+                if (timeText.isNotEmpty()) headerRow.addView(timeTv)
+                headerRow.addView(senderLabel)
+            } else {
+                headerRow.addView(senderLabel)
+                if (timeText.isNotEmpty()) headerRow.addView(timeTv)
+            }
+            row.addView(headerRow)
 
             val bubble = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL

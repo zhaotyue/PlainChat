@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -19,9 +20,13 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 class MainActivity : Activity(), ChatServerListener {
@@ -125,40 +130,209 @@ class MainActivity : Activity(), ChatServerListener {
             .show()
     }
 
-    private fun isImageOrMedia(sc: FileShortcut): Boolean {
+    private fun isImage(sc: FileShortcut): Boolean {
         val lower = sc.displayName.lowercase()
         val mime = sc.mimeType.lowercase()
-        if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
-            return true
-        }
-        val mediaExts = listOf(
-            ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
-            ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus",
-            ".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"
-        )
-        return mediaExts.any { lower.endsWith(it) }
+        return mime.startsWith("image/") ||
+            listOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp").any { lower.endsWith(it) }
     }
 
-    private fun previewMediaShortcut(sc: FileShortcut) {
-        val uri = Uri.parse(sc.sourceUriOrPath)
-        val mime = sc.mimeType.lowercase().takeIf { it.isNotBlank() && it != "application/octet-stream" }
-            ?: when {
-                sc.displayName.lowercase().endsWith(".mp4") -> "video/mp4"
-                sc.displayName.lowercase().endsWith(".mp3") -> "audio/mpeg"
-                sc.displayName.lowercase().endsWith(".m4a") -> "audio/mp4"
-                sc.displayName.lowercase().endsWith(".png") -> "image/png"
-                sc.displayName.lowercase().endsWith(".webp") -> "image/webp"
-                sc.displayName.lowercase().endsWith(".jpg") || sc.displayName.lowercase().endsWith(".jpeg") -> "image/jpeg"
-                else -> "*/*"
+    private fun isVideo(sc: FileShortcut): Boolean {
+        val lower = sc.displayName.lowercase()
+        val mime = sc.mimeType.lowercase()
+        return mime.startsWith("video/") ||
+            listOf(".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp").any { lower.endsWith(it) }
+    }
+
+    private fun isAudio(sc: FileShortcut): Boolean {
+        val lower = sc.displayName.lowercase()
+        val mime = sc.mimeType.lowercase()
+        return mime.startsWith("audio/") ||
+            listOf(".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus").any { lower.endsWith(it) }
+    }
+
+    private fun isMediaOrImage(sc: FileShortcut): Boolean = isImage(sc) || isVideo(sc) || isAudio(sc)
+
+    private fun previewShortcut(sc: FileShortcut) {
+        when {
+            isImage(sc) -> showImagePreviewDialog(sc)
+            isVideo(sc) -> showVideoPreviewDialog(sc)
+            isAudio(sc) -> showAudioPreviewDialog(sc)
+            else -> {
+                val lower = sc.displayName.lowercase()
+                val mime = sc.mimeType.lowercase()
+                if (mime == "application/pdf" || lower.endsWith(".pdf")) {
+                    runIo {
+                        val cachedPng = OfflinePreviewHelper.renderPdfFirstPageToCache(this, sc)
+                        val bmp = cachedPng?.takeIf { it.exists() }?.let {
+                            runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull()
+                        }
+                        runOnUiThread {
+                            if (bmp != null) {
+                                showBitmapDialog(sc.displayName, bmp)
+                            } else {
+                                Toast.makeText(this, "PDF 预览失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                } else {
+                    val isText = mime.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".md") ||
+                        lower.endsWith(".json") || lower.endsWith(".log") || lower.endsWith(".csv")
+                    val isOffice = lower.endsWith(".docx") || lower.endsWith(".xlsx")
+                    if (isText || isOffice) {
+                        runIo {
+                            val txt = if (isText) {
+                                OfflinePreviewHelper.buildTextPreview(this, sc)
+                            } else {
+                                OfflinePreviewHelper.buildLightweightOfficePreview(this, sc)
+                            }
+                            runOnUiThread {
+                                AlertDialog.Builder(this)
+                                    .setTitle(sc.displayName)
+                                    .setMessage(txt)
+                                    .setPositiveButton("复制内容") { _, _ -> copyTextToClipboard(txt) }
+                                    .setNegativeButton("关闭", null)
+                                    .show()
+                            }
+                        }
+                    } else {
+                        Toast.makeText(this, "该文件类型暂不支持直接预览", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        runCatching {
-            startActivity(Intent.createChooser(intent, "预览 ${sc.displayName}"))
-        }.onFailure {
-            Toast.makeText(this, "未找到可用的媒体预览应用", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showBitmapDialog(title: String, bmp: Bitmap) {
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+            setPadding(16, 16, 16, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(iv)
+            .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    private fun showImagePreviewDialog(sc: FileShortcut) {
+        runIo {
+            val bmp = decodeSampledBitmap(Uri.parse(sc.sourceUriOrPath), 1280)
+            runOnUiThread {
+                if (bmp != null) {
+                    showBitmapDialog(sc.displayName, bmp)
+                } else {
+                    Toast.makeText(this, "图片读取失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun materializeToCacheFile(sc: FileShortcut, onReady: (File?) -> Unit) {
+        runIo {
+            val srcUri = Uri.parse(sc.sourceUriOrPath)
+            if (srcUri.scheme == "file") {
+                val f = File(srcUri.path ?: "")
+                runOnUiThread { onReady(if (f.exists()) f else null) }
+                return@runIo
+            }
+            val ext = sc.displayName.substringAfterLast('.', "bin").take(8)
+            val tmpFile = File(cacheDir, "media_preview_${sc.fileId}.$ext")
+            val ok = runCatching {
+                contentResolver.openInputStream(srcUri)?.use { inp ->
+                    FileOutputStream(tmpFile).use { out ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                } != null && tmpFile.length() > 0L
+            }.getOrDefault(false)
+            runOnUiThread { onReady(if (ok) tmpFile else null) }
+        }
+    }
+
+    private fun showVideoPreviewDialog(sc: FileShortcut) {
+        materializeToCacheFile(sc) { file ->
+            if (file == null) {
+                Toast.makeText(this, "视频文件无法加载", Toast.LENGTH_SHORT).show()
+                return@materializeToCacheFile
+            }
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(16, 16, 16, 16)
+            }
+            val videoView = VideoView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (resources.displayMetrics.heightPixels * 0.45f).toInt()
+                )
+                setVideoPath(file.absolutePath)
+                setMediaController(MediaController(this@MainActivity).apply { setAnchorView(this@apply) })
+                setOnPreparedListener { mp ->
+                    mp.isLooping = false
+                    start()
+                }
+            }
+            container.addView(videoView)
+
+            AlertDialog.Builder(this)
+                .setTitle(sc.displayName)
+                .setView(container)
+                .setPositiveButton("关闭") { _, _ ->
+                    runCatching { videoView.stopPlayback() }
+                }
+                .setOnDismissListener {
+                    runCatching { videoView.stopPlayback() }
+                }
+                .show()
+        }
+    }
+
+    private fun showAudioPreviewDialog(sc: FileShortcut) {
+        materializeToCacheFile(sc) { file ->
+            if (file == null) {
+                Toast.makeText(this, "音频文件无法加载", Toast.LENGTH_SHORT).show()
+                return@materializeToCacheFile
+            }
+            val mp = MediaPlayer()
+            val prepared = runCatching {
+                mp.setDataSource(file.absolutePath)
+                mp.prepare()
+                mp.start()
+                true
+            }.getOrDefault(false)
+
+            if (!prepared) {
+                runCatching { mp.release() }
+                Toast.makeText(this, "音频播放失败", Toast.LENGTH_SHORT).show()
+                return@materializeToCacheFile
+            }
+
+            val tv = TextView(this).apply {
+                text = "正在播放：${sc.displayName}"
+                setPadding(24, 24, 24, 24)
+            }
+            AlertDialog.Builder(this)
+                .setTitle("音频预览")
+                .setView(tv)
+                .setPositiveButton("停止并关闭") { _, _ ->
+                    runCatching {
+                        if (mp.isPlaying) mp.stop()
+                        mp.release()
+                    }
+                }
+                .setOnDismissListener {
+                    runCatching {
+                        if (mp.isPlaying) mp.stop()
+                        mp.release()
+                    }
+                }
+                .show()
         }
     }
 
@@ -281,7 +455,7 @@ class MainActivity : Activity(), ChatServerListener {
     private fun copyShortcutToUri(shortcut: FileShortcut, dstUri: Uri): Boolean {
         val srcUri = Uri.parse(shortcut.sourceUriOrPath)
         val inp = if (srcUri.scheme == "file") {
-            val f = java.io.File(srcUri.path ?: return false)
+            val f = File(srcUri.path ?: return false)
             if (!f.exists()) return false
             f.inputStream()
         } else {
@@ -458,8 +632,8 @@ class MainActivity : Activity(), ChatServerListener {
                 minimumWidth = 80
                 setOnClickListener {
                     val sc = msg.fileShortcut
-                    if (msg.kind == MessageKind.FILE && sc != null && isImageOrMedia(sc)) {
-                        previewMediaShortcut(sc)
+                    if (msg.kind == MessageKind.FILE && sc != null && isMediaOrImage(sc)) {
+                        previewShortcut(sc)
                     } else if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
                         copyTextToClipboard(msg.text)
                     }
@@ -525,7 +699,7 @@ class MainActivity : Activity(), ChatServerListener {
         val lower = sc.displayName.lowercase()
         val mime = sc.mimeType.lowercase()
 
-        if (mime.startsWith("image/")) {
+        if (isImage(sc)) {
             val iv = ImageView(this).apply {
                 adjustViewBounds = true
                 maxHeight = 420
@@ -534,7 +708,7 @@ class MainActivity : Activity(), ChatServerListener {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = 10 }
                 layoutParams = lp
-                setOnClickListener { previewMediaShortcut(sc) }
+                setOnClickListener { showImagePreviewDialog(sc) }
             }
             bubble.addView(iv)
             runIo {
@@ -555,6 +729,7 @@ class MainActivity : Activity(), ChatServerListener {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = 10 }
                 layoutParams = lp
+                setOnClickListener { previewShortcut(sc) }
             }
             bubble.addView(iv)
             runIo {
@@ -622,7 +797,7 @@ class MainActivity : Activity(), ChatServerListener {
                     "复制文本" -> copyTextToClipboard(msg.text)
                     "预览内容" -> {
                         if (sc != null) {
-                            previewMediaShortcut(sc)
+                            previewShortcut(sc)
                         }
                     }
                     "导出/下载文件" -> {

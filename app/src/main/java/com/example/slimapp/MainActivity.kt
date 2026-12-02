@@ -70,36 +70,15 @@ class MainActivity : Activity(), ChatServerListener {
             refreshLanAddressBanner()
         }
 
-        findViewById<Button>(R.id.btnPickFile).setOnClickListener {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            }
-            runCatching {
-                startActivityForResult(intent, pickFileRequestCode)
-            }.onFailure {
-                Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
-            }
+        val blankLongClick = View.OnLongClickListener {
+            showClearCacheDialog()
+            true
         }
+        chatScrollView.setOnLongClickListener(blankLongClick)
+        chatContainer.setOnLongClickListener(blankLongClick)
 
-        findViewById<Button>(R.id.btnClearCache).setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("清除缓存与记录")
-                .setMessage("将清空聊天记录、快捷方式索引与预览缓存（保留已授权设备配置，不会删除手机原始文件），是否继续？")
-                .setPositiveButton("确定") { _, _ ->
-                    runIo {
-                        server.clearAllCache()
-                        runOnUiThread {
-                            Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-                .setNegativeButton("取消", null)
-                .show()
-        }
-
-        findViewById<Button>(R.id.btnSend).setOnClickListener {
+        val btnSend = findViewById<Button>(R.id.btnSend)
+        btnSend.setOnClickListener {
             val text = etMessage.text.toString().trim()
             if (text.isEmpty()) return@setOnClickListener
             etMessage.setText("")
@@ -107,10 +86,80 @@ class MainActivity : Activity(), ChatServerListener {
                 server.sendServerText(text)
             }
         }
+        btnSend.setOnLongClickListener {
+            openFilePickerForSend()
+            true
+        }
 
         server.start()
         refreshLanAddressBanner()
         renderAll()
+    }
+
+    private fun openFilePickerForSend() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        runCatching {
+            startActivityForResult(intent, pickFileRequestCode)
+        }.onFailure {
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showClearCacheDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("清除缓存与记录")
+            .setMessage("将清空聊天记录、快捷方式索引与预览缓存（保留已授权设备配置，不会删除手机原始文件），是否继续？")
+            .setPositiveButton("清除缓存") { _, _ ->
+                runIo {
+                    server.clearAllCache()
+                    runOnUiThread {
+                        Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun isImageOrMedia(sc: FileShortcut): Boolean {
+        val lower = sc.displayName.lowercase()
+        val mime = sc.mimeType.lowercase()
+        if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
+            return true
+        }
+        val mediaExts = listOf(
+            ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
+            ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus",
+            ".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"
+        )
+        return mediaExts.any { lower.endsWith(it) }
+    }
+
+    private fun previewMediaShortcut(sc: FileShortcut) {
+        val uri = Uri.parse(sc.sourceUriOrPath)
+        val mime = sc.mimeType.lowercase().takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: when {
+                sc.displayName.lowercase().endsWith(".mp4") -> "video/mp4"
+                sc.displayName.lowercase().endsWith(".mp3") -> "audio/mpeg"
+                sc.displayName.lowercase().endsWith(".m4a") -> "audio/mp4"
+                sc.displayName.lowercase().endsWith(".png") -> "image/png"
+                sc.displayName.lowercase().endsWith(".webp") -> "image/webp"
+                sc.displayName.lowercase().endsWith(".jpg") || sc.displayName.lowercase().endsWith(".jpeg") -> "image/jpeg"
+                else -> "*/*"
+            }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(intent, "预览 ${sc.displayName}"))
+        }.onFailure {
+            Toast.makeText(this, "未找到可用的媒体预览应用", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun copyTextToClipboard(text: String) {
@@ -408,7 +457,10 @@ class MainActivity : Activity(), ChatServerListener {
                 }
                 minimumWidth = 80
                 setOnClickListener {
-                    if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
+                    val sc = msg.fileShortcut
+                    if (msg.kind == MessageKind.FILE && sc != null && isImageOrMedia(sc)) {
+                        previewMediaShortcut(sc)
+                    } else if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
                         copyTextToClipboard(msg.text)
                     }
                 }
@@ -482,6 +534,7 @@ class MainActivity : Activity(), ChatServerListener {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = 10 }
                 layoutParams = lp
+                setOnClickListener { previewMediaShortcut(sc) }
             }
             bubble.addView(iv)
             runIo {
@@ -552,7 +605,9 @@ class MainActivity : Activity(), ChatServerListener {
         if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
             options.add("复制文本")
         }
-        if (msg.kind == MessageKind.FILE && msg.fileShortcut != null) {
+        val sc = msg.fileShortcut
+        if (msg.kind == MessageKind.FILE && sc != null) {
+            options.add("预览内容")
             options.add("导出/下载文件")
         }
         if (msg.kind != MessageKind.RECALLED) {
@@ -565,8 +620,13 @@ class MainActivity : Activity(), ChatServerListener {
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
                     "复制文本" -> copyTextToClipboard(msg.text)
+                    "预览内容" -> {
+                        if (sc != null) {
+                            previewMediaShortcut(sc)
+                        }
+                    }
                     "导出/下载文件" -> {
-                        val sc = msg.fileShortcut ?: return@setItems
+                        if (sc == null) return@setItems
                         pendingExportShortcut = sc
                         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)

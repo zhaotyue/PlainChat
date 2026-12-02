@@ -43,12 +43,12 @@ class MainActivity : Activity(), ChatServerListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        topBar = findViewById(R.id.tvLanInfo).parent as LinearLayout
-        tvLanInfo = findViewById(R.id.tvLanInfo)
-        deviceStrip = findViewById(R.id.deviceStrip)
-        chatScrollView = findViewById(R.id.chatScrollView)
-        chatContainer = findViewById(R.id.chatContainer)
-        etMessage = findViewById(R.id.etMessage)
+        topBar = findViewById<LinearLayout>(R.id.topBar)
+        tvLanInfo = findViewById<TextView>(R.id.tvLanInfo)
+        deviceStrip = findViewById<LinearLayout>(R.id.deviceStrip)
+        chatScrollView = findViewById<ScrollView>(R.id.chatScrollView)
+        chatContainer = findViewById<LinearLayout>(R.id.chatContainer)
+        etMessage = findViewById<EditText>(R.id.etMessage)
 
         applyTopStatusBarInset(topBar)
 

@@ -24,7 +24,7 @@ object WebChatPage {
   .status-ok { background: #166534; }
   .status-warn { background: #92400e; }
   .device-bar { background: #ffffff; border-bottom: 1px solid #e5e7eb; padding: 8px 14px; display: flex; align-items: center; gap: 8px; font-size: 13px; }
-  .device-bar input { flex: 1; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
+  .device-bar input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
   .device-bar button { padding: 6px 10px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
   .chat-list { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .msg-row { display: flex; flex-direction: column; max-width: 78%; }
@@ -38,10 +38,13 @@ object WebChatPage {
   .file-card { margin-top: 4px; font-size: 12px; opacity: 0.9; }
   .preview-box { margin-top: 6px; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
   .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
-  .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
-  .input-bar input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
-  .input-bar button { flex-shrink: 0; padding: 8px 12px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
-  .input-bar button.sec { background: #4b5563; }
+  .panel-bottom { background: #fff; border-top: 1px solid #e5e7eb; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .file-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .file-name-label { flex: 1; min-width: 120px; font-size: 12px; color: #4b5563; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .send-row { display: flex; align-items: center; gap: 8px; }
+  .send-row input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+  button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
+  button.btn-send-file { padding: 7px 14px; border: none; border-radius: 8px; background: #0f766e; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
   .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
@@ -59,11 +62,17 @@ object WebChatPage {
     <button id="saveNameBtn" type="button">更新</button>
   </div>
   <div id="chatList" class="chat-list"></div>
-  <div class="input-bar">
-    <input id="fileInput" type="file" style="position:fixed;left:-9999px;opacity:0;" />
-    <button id="pickFileBtn" type="button" class="sec">发文件</button>
-    <input id="msgInput" type="text" placeholder="输入消息..." />
-    <button id="sendBtn" type="button">发送</button>
+
+  <div class="panel-bottom">
+    <div class="file-row">
+      <input id="fileInput" type="file" style="display:none;" />
+      <button id="sendFileBtn" type="button" class="btn-send-file">发送文件</button>
+      <span id="pickedFileName" class="file-name-label">点击“发送文件”选择并上传文件</span>
+    </div>
+    <div class="send-row">
+      <input id="msgInput" type="text" placeholder="输入要发送的消息..." />
+      <button id="sendBtn" type="button" class="btn-primary">发送消息</button>
+    </div>
   </div>
 
   <div id="actionModal" class="modal-mask">
@@ -104,6 +113,7 @@ object WebChatPage {
   const chatList = document.getElementById("chatList");
   const msgInput = document.getElementById("msgInput");
   const fileInput = document.getElementById("fileInput");
+  const pickedFileName = document.getElementById("pickedFileName");
   const actionModal = document.getElementById("actionModal");
 
   function setStatus(text, cls) {
@@ -288,6 +298,7 @@ object WebChatPage {
       alert("请先在手机服务端授权当前网页设备");
       return;
     }
+    pickedFileName.textContent = "正在发送: " + (file.name || "上传文件");
     setStatus("上传文件中...", "status-warn");
     try {
       const resp = await fetch("/api/upload", {
@@ -301,11 +312,14 @@ object WebChatPage {
         body: file
       });
       if (resp.ok) {
+        pickedFileName.textContent = "已发送: " + (file.name || "上传文件");
         setStatus("已授权连接", "status-ok");
       } else {
+        pickedFileName.textContent = "发送失败";
         setStatus("上传失败", "status-warn");
       }
     } catch (e) {
+      pickedFileName.textContent = "发送出错";
       setStatus("上传出错", "status-warn");
     }
   }
@@ -317,7 +331,7 @@ object WebChatPage {
       tip.style.cssText = "text-align:center;color:#6b7280;margin-top:32px;font-size:14px;";
       tip.textContent = authStatus === "REVOKED"
         ? "当前设备授权已被移除，请在手机端重新授权后刷新或等待连接。"
-        : "设备尚未通过手机端授权，请在手机端确认接入。";
+        : "设备尚未通过手机端授权，请在手机端确认接入（下方支持发送消息与发送文件）。";
       chatList.appendChild(tip);
       return;
     }
@@ -396,7 +410,11 @@ object WebChatPage {
     }
   });
 
-  document.getElementById("pickFileBtn").addEventListener("click", function() {
+  document.getElementById("sendFileBtn").addEventListener("click", function() {
+    if (authStatus !== "APPROVED") {
+      alert("请先在手机服务端授权当前网页设备");
+      return;
+    }
     fileInput.value = "";
     fileInput.click();
   });
@@ -409,7 +427,14 @@ object WebChatPage {
   function sendCurrentText() {
     const txt = msgInput.value.trim();
     if (!txt) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN || authStatus !== "APPROVED") return;
+    if (authStatus !== "APPROVED") {
+      alert("请先在手机服务端授权当前网页设备");
+      return;
+    }
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      alert("当前未连接服务端，请稍候自动重连");
+      return;
+    }
     ws.send(JSON.stringify({ type: "send_text", text: txt }));
     msgInput.value = "";
   }

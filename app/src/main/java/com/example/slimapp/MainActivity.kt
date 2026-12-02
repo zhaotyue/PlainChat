@@ -23,7 +23,9 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity(), ChatServerListener {
 
-    private val ioPool = Executors.newCachedThreadPool()
+    private val ioPool = Executors.newCachedThreadPool { r ->
+        Thread(r, "PlainChat-IO").apply { isDaemon = true }
+    }
 
     private lateinit var store: ChatStore
     private lateinit var server: LocalChatServer
@@ -83,7 +85,7 @@ class MainActivity : Activity(), ChatServerListener {
                 .setTitle("清除缓存与记录")
                 .setMessage("将清空聊天记录、快捷方式索引与预览缓存（保留已授权设备配置，不会删除手机原始文件），是否继续？")
                 .setPositiveButton("确定") { _, _ ->
-                    ioPool.execute {
+                    runIo {
                         server.clearAllCache()
                         runOnUiThread {
                             Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
@@ -98,7 +100,7 @@ class MainActivity : Activity(), ChatServerListener {
             val text = etMessage.text.toString().trim()
             if (text.isEmpty()) return@setOnClickListener
             etMessage.setText("")
-            ioPool.execute {
+            runIo {
                 server.sendServerText(text)
             }
         }
@@ -106,6 +108,15 @@ class MainActivity : Activity(), ChatServerListener {
         server.start()
         refreshLanAddressBanner()
         renderAll()
+    }
+
+    private fun runIo(block: () -> Unit) {
+        if (ioPool.isShutdown) return
+        runCatching {
+            ioPool.execute {
+                runCatching(block)
+            }
+        }
     }
 
     private fun applyTopStatusBarInset(targetView: View) {
@@ -141,8 +152,10 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     override fun onStateChanged() {
-        refreshLanAddressBanner()
-        renderAll()
+        runCatching {
+            refreshLanAddressBanner()
+            renderAll()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -156,8 +169,8 @@ class MainActivity : Activity(), ChatServerListener {
             if (takeFlags != 0) {
                 runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
-            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-            ioPool.execute {
+            val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+            runIo {
                 val meta = queryFileMeta(uri)
                 server.sendServerFileShortcut(
                     uri = uri,
@@ -170,7 +183,7 @@ class MainActivity : Activity(), ChatServerListener {
             val dstUri = data.data ?: return
             val sc = pendingExportShortcut ?: return
             pendingExportShortcut = null
-            ioPool.execute {
+            runIo {
                 val ok = copyShortcutToUri(sc, dstUri)
                 runOnUiThread {
                     Toast.makeText(
@@ -186,15 +199,17 @@ class MainActivity : Activity(), ChatServerListener {
     private fun queryFileMeta(uri: Uri): Pair<String, Long> {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "未命名文件"
         var size = 0L
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0 && !c.isNull(nameIdx)) {
-                    name = c.getString(nameIdx)
-                }
-                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
-                    size = c.getLong(sizeIdx)
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) {
+                        name = c.getString(nameIdx)
+                    }
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                        size = c.getLong(sizeIdx)
+                    }
                 }
             }
         }
@@ -208,7 +223,7 @@ class MainActivity : Activity(), ChatServerListener {
             if (!f.exists()) return false
             f.inputStream()
         } else {
-            contentResolver.openInputStream(srcUri)
+            runCatching { contentResolver.openInputStream(srcUri) }.getOrNull()
         } ?: return false
 
         return inp.use { input ->
@@ -304,9 +319,9 @@ class MainActivity : Activity(), ChatServerListener {
             .setTitle(dev.deviceName)
             .setItems(actions.toTypedArray()) { _, which ->
                 when (actions[which]) {
-                    "授权接入" -> ioPool.execute { server.approveDevice(dev.deviceId) }
+                    "授权接入" -> runIo { server.approveDevice(dev.deviceId) }
                     "重命名设备" -> showRenameDeviceDialog(dev)
-                    "删除授权（需重新配对）" -> ioPool.execute { server.revokeDevice(dev.deviceId) }
+                    "删除授权（需重新配对）" -> runIo { server.revokeDevice(dev.deviceId) }
                 }
             }
             .show()
@@ -323,7 +338,7 @@ class MainActivity : Activity(), ChatServerListener {
             .setPositiveButton("保存") { _, _ ->
                 val newName = input.text.toString().trim()
                 if (newName.isNotEmpty()) {
-                    ioPool.execute { server.renameDevice(dev.deviceId, newName) }
+                    runIo { server.renameDevice(dev.deviceId, newName) }
                 }
             }
             .setNegativeButton("取消", null)
@@ -333,11 +348,13 @@ class MainActivity : Activity(), ChatServerListener {
     private fun renderMessages() {
         chatContainer.removeAllViews()
         val msgs = store.getMessages()
+        val alignGravity = { isServer: Boolean -> if (isServer) Gravity.END else Gravity.START }
+
         msgs.forEach { msg ->
             val isServer = msg.senderSide == SenderSide.SERVER
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = if (isServer) Gravity.END else Gravity.START
+                gravity = alignGravity(isServer)
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -352,11 +369,13 @@ class MainActivity : Activity(), ChatServerListener {
                 textSize = 11f
                 setTextColor(Color.parseColor("#6B7280"))
                 setPadding(6, 0, 6, 4)
+                gravity = alignGravity(isServer)
             }
             row.addView(senderLabel)
 
             val bubble = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                gravity = alignGravity(isServer)
                 background = GradientDrawable().apply {
                     cornerRadius = 22f
                     setColor(
@@ -371,7 +390,9 @@ class MainActivity : Activity(), ChatServerListener {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                )
+                ).apply {
+                    gravity = alignGravity(isServer)
+                }
                 minimumWidth = 80
                 setOnLongClickListener {
                     showMessageActionsDialog(msg)
@@ -386,6 +407,7 @@ class MainActivity : Activity(), ChatServerListener {
                     MessageKind.TEXT -> msg.text
                 }
                 textSize = if (msg.kind == MessageKind.RECALLED) 13f else 14f
+                gravity = alignGravity(isServer)
                 setTextColor(
                     when {
                         msg.kind == MessageKind.RECALLED -> Color.parseColor("#6B7280")
@@ -444,7 +466,7 @@ class MainActivity : Activity(), ChatServerListener {
                 layoutParams = lp
             }
             bubble.addView(iv)
-            ioPool.execute {
+            runIo {
                 val bmp = decodeSampledBitmap(Uri.parse(sc.sourceUriOrPath), 720)
                 if (bmp != null) {
                     runOnUiThread { iv.setImageBitmap(bmp) }
@@ -464,7 +486,7 @@ class MainActivity : Activity(), ChatServerListener {
                 layoutParams = lp
             }
             bubble.addView(iv)
-            ioPool.execute {
+            runIo {
                 val cachedPng = OfflinePreviewHelper.renderPdfFirstPageToCache(this, sc)
                 if (cachedPng != null && cachedPng.exists()) {
                     val bmp = runCatching { BitmapFactory.decodeFile(cachedPng.absolutePath) }.getOrNull()
@@ -494,7 +516,7 @@ class MainActivity : Activity(), ChatServerListener {
                 layoutParams = lp
             }
             bubble.addView(previewTv)
-            ioPool.execute {
+            runIo {
                 val content = if (isText) {
                     OfflinePreviewHelper.buildTextPreview(this, sc)
                 } else {
@@ -535,8 +557,8 @@ class MainActivity : Activity(), ChatServerListener {
                             Toast.makeText(this, "无法创建导出文件", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    "撤回" -> ioPool.execute { server.recallMessage(msg.msgId) }
-                    "删除" -> ioPool.execute { server.deleteMessage(msg.msgId) }
+                    "撤回" -> runIo { server.recallMessage(msg.msgId) }
+                    "删除" -> runIo { server.deleteMessage(msg.msgId) }
                 }
             }
             .show()

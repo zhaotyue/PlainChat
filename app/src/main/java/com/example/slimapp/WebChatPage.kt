@@ -50,6 +50,7 @@ object WebChatPage {
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
   .modal-card button.danger { color: #b91c1c; }
+  .copy-toast { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); background: rgba(17, 24, 39, 0.9); color: #fff; padding: 7px 16px; border-radius: 18px; font-size: 13px; display: none; z-index: 50; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -76,6 +77,8 @@ object WebChatPage {
       <button id="sendBtn" type="button" class="btn-primary">发送</button>
     </div>
   </div>
+
+  <div id="copyToast" class="copy-toast">已复制</div>
 
   <div id="actionModal" class="modal-mask">
     <div class="modal-card">
@@ -111,6 +114,7 @@ object WebChatPage {
   let reconnectDelay = 1000;
   let activeMsg = null;
   let selectedFile = null;
+  let toastTimer = null;
 
   const connBadge = document.getElementById("connBadge");
   const chatList = document.getElementById("chatList");
@@ -118,6 +122,46 @@ object WebChatPage {
   const fileInput = document.getElementById("fileInput");
   const pickedFileName = document.getElementById("pickedFileName");
   const actionModal = document.getElementById("actionModal");
+  const copyToast = document.getElementById("copyToast");
+
+  function showToast(text) {
+    copyToast.textContent = text || "已复制";
+    copyToast.style.display = "block";
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() {
+      copyToast.style.display = "none";
+    }, 1500);
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyText(text) {
+    if (!text) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(function() {
+        showToast("已复制");
+      }).catch(function() {
+        showToast(fallbackCopyText(text) ? "已复制" : "复制失败");
+      });
+    } else {
+      showToast(fallbackCopyText(text) ? "已复制" : "复制失败");
+    }
+  }
 
   function setStatus(text, cls) {
     connBadge.textContent = text;
@@ -382,8 +426,10 @@ object WebChatPage {
       }
 
       let pressTimer = null;
+      let longPressed = false;
       const openMenu = function(e) {
         e.preventDefault();
+        longPressed = true;
         activeMsg = m;
         document.getElementById("modalTitle").textContent = "操作消息";
         const hasFile = (m.kind === "FILE" && m.fileShortcut);
@@ -392,8 +438,19 @@ object WebChatPage {
         actionModal.style.display = "flex";
       };
 
+      bubble.addEventListener("click", function() {
+        if (longPressed) {
+          longPressed = false;
+          return;
+        }
+        if (m.kind === "TEXT" && m.text) {
+          copyText(m.text);
+        }
+      });
+
       bubble.addEventListener("contextmenu", openMenu);
       bubble.addEventListener("touchstart", function(e) {
+        longPressed = false;
         pressTimer = setTimeout(() => openMenu(e), 550);
       });
       bubble.addEventListener("touchend", function() {

@@ -38,9 +38,9 @@ object WebChatPage {
   .file-card { margin-top: 4px; font-size: 12px; opacity: 0.9; }
   .preview-box { margin-top: 6px; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
   .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
-  .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; gap: 8px; }
-  .input-bar input[type="text"] { flex: 1; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
-  .input-bar button { padding: 8px 12px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
+  .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
+  .input-bar input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+  .input-bar button { flex-shrink: 0; padding: 8px 12px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
   .input-bar button.sec { background: #4b5563; }
   .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -60,7 +60,7 @@ object WebChatPage {
   </div>
   <div id="chatList" class="chat-list"></div>
   <div class="input-bar">
-    <input id="fileInput" type="file" style="display:none;" />
+    <input id="fileInput" type="file" style="position:fixed;left:-9999px;opacity:0;" />
     <button id="pickFileBtn" type="button" class="sec">发文件</button>
     <input id="msgInput" type="text" placeholder="输入消息..." />
     <button id="sendBtn" type="button">发送</button>
@@ -283,7 +283,11 @@ object WebChatPage {
   }
 
   async function uploadSelectedFile(file) {
-    if (!file || authStatus !== "APPROVED") return;
+    if (!file) return;
+    if (authStatus !== "APPROVED") {
+      alert("请先在手机服务端授权当前网页设备");
+      return;
+    }
     setStatus("上传文件中...", "status-warn");
     try {
       const resp = await fetch("/api/upload", {
@@ -393,7 +397,6 @@ object WebChatPage {
   });
 
   document.getElementById("pickFileBtn").addEventListener("click", function() {
-    if (authStatus !== "APPROVED") return;
     fileInput.value = "";
     fileInput.click();
   });

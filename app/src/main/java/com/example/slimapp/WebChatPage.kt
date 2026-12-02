@@ -38,18 +38,14 @@ object WebChatPage {
   .file-card { margin-top: 4px; font-size: 12px; opacity: 0.9; }
   .preview-box { margin-top: 6px; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
   .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
-  .panel-bottom { background: #fff; border-top: 1px solid #e5e7eb; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
-  .file-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .file-name-label { flex: 1; min-width: 140px; font-size: 12px; color: #4b5563; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .send-row { display: flex; align-items: center; gap: 8px; }
-  .send-row input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
-  button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
-  button.btn-pick { padding: 7px 12px; border: none; border-radius: 8px; background: #0f766e; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
-  button.btn-send-file { padding: 7px 14px; border: none; border-radius: 8px; background: #0369a1; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
+  .input-bar input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+  button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; }
   .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 60; }
-  .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 360px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
   .modal-card button.danger { color: #b91c1c; }
+  .media-stage { max-width: 100%; max-height: 60vh; border-radius: 6px; }
   .copy-toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: rgba(17, 24, 39, 0.92); color: #fff; padding: 8px 18px; border-radius: 20px; font-size: 13px; font-weight: 600; display: none; z-index: 9999; pointer-events: none; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
 </style>
 </head>
@@ -65,20 +61,21 @@ object WebChatPage {
   </div>
   <div id="chatList" class="chat-list"></div>
 
-  <div class="panel-bottom">
-    <div class="file-row">
-      <input id="fileInput" type="file" style="display:none;" />
-      <button id="pickFileBtn" type="button" class="btn-pick">选择文件</button>
-      <button id="sendFileBtn" type="button" class="btn-send-file">发送文件</button>
-      <span id="pickedFileName" class="file-name-label">未选择文件</span>
-    </div>
-    <div class="send-row">
-      <input id="msgInput" type="text" placeholder="输入消息..." />
-      <button id="sendBtn" type="button" class="btn-primary">发送</button>
-    </div>
+  <div class="input-bar">
+    <input id="fileInput" type="file" style="display:none;" />
+    <input id="msgInput" type="text" placeholder="输入消息（长按发送可传文件）..." />
+    <button id="sendBtn" type="button" class="btn-primary">发送</button>
   </div>
 
   <div id="copyToast" class="copy-toast">已复制</div>
+
+  <div id="mediaModal" class="modal-mask">
+    <div class="modal-card" style="max-width:480px;align-items:center;">
+      <div id="mediaTitle" style="font-weight:600;font-size:14px;width:100%;">媒体预览</div>
+      <div id="mediaBody" style="width:100%;display:flex;justify-content:center;"></div>
+      <button id="mediaClose" type="button" style="text-align:center;width:100%;">关闭预览</button>
+    </div>
+  </div>
 
   <div id="actionModal" class="modal-mask">
     <div class="modal-card">
@@ -114,15 +111,16 @@ object WebChatPage {
   let reconnectTimer = null;
   let reconnectDelay = 1000;
   let activeMsg = null;
-  let selectedFile = null;
   let toastTimer = null;
 
   const connBadge = document.getElementById("connBadge");
   const chatList = document.getElementById("chatList");
   const msgInput = document.getElementById("msgInput");
   const fileInput = document.getElementById("fileInput");
-  const pickedFileName = document.getElementById("pickedFileName");
+  const sendBtn = document.getElementById("sendBtn");
   const actionModal = document.getElementById("actionModal");
+  const mediaModal = document.getElementById("mediaModal");
+  const mediaBody = document.getElementById("mediaBody");
   const copyToast = document.getElementById("copyToast");
 
   function showToast(text) {
@@ -179,6 +177,52 @@ object WebChatPage {
       return m.fileShortcut.displayName || m.text || "";
     }
     return m.text || "";
+  }
+
+  function isImageOrMedia(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
+      return true;
+    }
+    const exts = [
+      ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
+      ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus",
+      ".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"
+    ];
+    return exts.some(ext => name.endsWith(ext));
+  }
+
+  function openMediaPreview(sc) {
+    if (!sc) return;
+    const url = "/api/file/" + encodeURIComponent(sc.fileId);
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    document.getElementById("mediaTitle").textContent = sc.displayName || "媒体预览";
+    mediaBody.innerHTML = "";
+
+    if (mime.startsWith("audio/") || [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"].some(e => name.endsWith(e))) {
+      const au = document.createElement("audio");
+      au.src = url;
+      au.controls = true;
+      au.autoplay = true;
+      au.style.width = "100%";
+      mediaBody.appendChild(au);
+    } else if (mime.startsWith("video/") || [".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"].some(e => name.endsWith(e))) {
+      const vid = document.createElement("video");
+      vid.src = url;
+      vid.controls = true;
+      vid.autoplay = true;
+      vid.className = "media-stage";
+      mediaBody.appendChild(vid);
+    } else {
+      const img = document.createElement("img");
+      img.src = url;
+      img.className = "media-stage";
+      mediaBody.appendChild(img);
+    }
+    mediaModal.style.display = "flex";
   }
 
   function setStatus(text, cls) {
@@ -288,7 +332,7 @@ object WebChatPage {
     reconnectDelay = Math.min(reconnectDelay * 1.5, 8000);
   }
 
-  function canPreviewFile(sc) {
+  function canInlinePreviewFile(sc) {
     if (!sc) return false;
     const name = (sc.displayName || "").toLowerCase();
     const mime = (sc.mimeType || "").toLowerCase();
@@ -296,8 +340,7 @@ object WebChatPage {
       mime.startsWith("text/") ||
       mime === "application/pdf" ||
       name.endsWith(".pdf") ||
-      name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".json") || name.endsWith(".log") ||
-      name.endsWith(".docx") || name.endsWith(".xlsx");
+      name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".json") || name.endsWith(".log");
   }
 
   async function renderInlinePreview(container, sc) {
@@ -320,12 +363,10 @@ object WebChatPage {
         iframe.style.border = "none";
         container.innerHTML = "";
         container.appendChild(iframe);
-      } else if (mime.startsWith("text/") || name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".json") || name.endsWith(".log")) {
+      } else {
         const resp = await fetch(url);
         const txt = await resp.text();
         container.textContent = txt.slice(0, 3000) + (txt.length > 3000 ? "\n...(已截断)" : "");
-      } else {
-        container.textContent = "该文档支持下载或使用本地应用打开：" + sc.displayName;
       }
     } catch (e) {
       container.textContent = "预览失败，请尝试下载文件";
@@ -358,15 +399,12 @@ object WebChatPage {
   }
 
   async function uploadSelectedFile(file) {
-    if (!file) {
-      alert("请先点击“选择文件”");
-      return;
-    }
+    if (!file) return;
     if (authStatus !== "APPROVED") {
       alert("请先在手机服务端授权当前网页设备");
       return;
     }
-    pickedFileName.textContent = "正在发送: " + (file.name || "上传文件");
+    showToast("正在发送文件...");
     setStatus("上传文件中...", "status-warn");
     try {
       const resp = await fetch("/api/upload", {
@@ -380,15 +418,14 @@ object WebChatPage {
         body: file
       });
       if (resp.ok) {
-        selectedFile = null;
-        pickedFileName.textContent = "已发送: " + (file.name || "上传文件");
+        showToast("文件已发送");
         setStatus("已授权连接", "status-ok");
       } else {
-        pickedFileName.textContent = "发送失败";
+        showToast("文件发送失败");
         setStatus("上传失败", "status-warn");
       }
     } catch (e) {
-      pickedFileName.textContent = "发送出错";
+      showToast("文件发送出错");
       setStatus("上传出错", "status-warn");
     }
   }
@@ -434,7 +471,7 @@ object WebChatPage {
           fInfo.textContent = "文件: " + m.fileShortcut.displayName + " (" + (m.fileShortcut.sizeBytes || 0) + " B)";
           bubble.appendChild(fInfo);
 
-          if (canPreviewFile(m.fileShortcut)) {
+          if (canInlinePreviewFile(m.fileShortcut)) {
             const pBox = document.createElement("div");
             pBox.className = "preview-box";
             bubble.appendChild(pBox);
@@ -455,9 +492,11 @@ object WebChatPage {
         actionModal.style.display = "flex";
       };
 
-      bubble.addEventListener("click", function(e) {
-        const target = e.target;
-        if (target && (target.tagName === "IMG" || target.tagName === "IFRAME")) return;
+      bubble.addEventListener("click", function() {
+        if (m.kind === "FILE" && m.fileShortcut && isImageOrMedia(m.fileShortcut)) {
+          openMediaPreview(m.fileShortcut);
+          return;
+        }
         if (m.kind !== "RECALLED") {
           copyText(getMsgCopyValue(m));
         }
@@ -491,24 +530,38 @@ object WebChatPage {
     }
   });
 
-  document.getElementById("pickFileBtn").addEventListener("click", function() {
+  let sendPressTimer = null;
+  let sendLongTriggered = false;
+  const triggerPickAndAutoSend = function(e) {
+    if (e) e.preventDefault();
+    sendLongTriggered = true;
+    if (authStatus !== "APPROVED") {
+      alert("请先在手机服务端授权当前网页设备");
+      return;
+    }
     fileInput.value = "";
     fileInput.click();
+  };
+
+  sendBtn.addEventListener("contextmenu", triggerPickAndAutoSend);
+  sendBtn.addEventListener("touchstart", function(e) {
+    sendLongTriggered = false;
+    sendPressTimer = setTimeout(() => triggerPickAndAutoSend(e), 550);
+  });
+  sendBtn.addEventListener("touchend", function() {
+    if (sendPressTimer) { clearTimeout(sendPressTimer); sendPressTimer = null; }
   });
 
   fileInput.addEventListener("change", function() {
     const f = fileInput.files && fileInput.files[0];
-    if (f) {
-      selectedFile = f;
-      pickedFileName.textContent = f.name + " (" + f.size + " B)";
-    }
-  });
-
-  document.getElementById("sendFileBtn").addEventListener("click", function() {
-    uploadSelectedFile(selectedFile);
+    if (f) uploadSelectedFile(f);
   });
 
   function sendCurrentText() {
+    if (sendLongTriggered) {
+      sendLongTriggered = false;
+      return;
+    }
     const txt = msgInput.value.trim();
     if (!txt) return;
     if (authStatus !== "APPROVED") {
@@ -523,9 +576,14 @@ object WebChatPage {
     msgInput.value = "";
   }
 
-  document.getElementById("sendBtn").addEventListener("click", sendCurrentText);
+  sendBtn.addEventListener("click", sendCurrentText);
   msgInput.addEventListener("keydown", function(e) {
     if (e.key === "Enter") sendCurrentText();
+  });
+
+  document.getElementById("mediaClose").addEventListener("click", function() {
+    mediaBody.innerHTML = "";
+    mediaModal.style.display = "none";
   });
 
   document.getElementById("actCopy").addEventListener("click", function() {
@@ -563,7 +621,11 @@ object WebChatPage {
 
   document.getElementById("actPreview").addEventListener("click", function() {
     if (activeMsg && activeMsg.fileShortcut) {
-      window.open("/api/file/" + encodeURIComponent(activeMsg.fileShortcut.fileId), "_blank");
+      if (isImageOrMedia(activeMsg.fileShortcut)) {
+        openMediaPreview(activeMsg.fileShortcut);
+      } else {
+        window.open("/api/file/" + encodeURIComponent(activeMsg.fileShortcut.fileId), "_blank");
+      }
     }
     actionModal.style.display = "none";
   });

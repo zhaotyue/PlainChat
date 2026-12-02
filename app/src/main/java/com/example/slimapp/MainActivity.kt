@@ -101,6 +101,8 @@ class MainActivity : Activity(), ChatServerListener {
         renderAll()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun openFilePickerForSend() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -207,6 +209,7 @@ class MainActivity : Activity(), ChatServerListener {
         val iv = ImageView(this).apply {
             setImageBitmap(bmp)
             adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(16, 16, 16, 16)
         }
         AlertDialog.Builder(this)
@@ -356,7 +359,7 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private fun applyTopStatusBarInset(targetView: View) {
-        val basePad = (10f * resources.displayMetrics.density).toInt()
+        val basePad = dp(10)
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
         val statusBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
         targetView.setPadding(basePad, basePad + statusBarPx, basePad, basePad)
@@ -700,14 +703,12 @@ class MainActivity : Activity(), ChatServerListener {
         val mime = sc.mimeType.lowercase()
 
         if (isImage(sc)) {
+            val boxSize = dp(120)
             val iv = ImageView(this).apply {
-                adjustViewBounds = true
-                maxHeight = 420
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 10 }
-                layoutParams = lp
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(boxSize, boxSize).apply {
+                    topMargin = dp(8)
+                }
                 setOnClickListener { showImagePreviewDialog(sc) }
             }
             bubble.addView(iv)
@@ -721,14 +722,12 @@ class MainActivity : Activity(), ChatServerListener {
         }
 
         if (mime == "application/pdf" || lower.endsWith(".pdf")) {
+            val boxSize = dp(120)
             val iv = ImageView(this).apply {
-                adjustViewBounds = true
-                maxHeight = 420
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 10 }
-                layoutParams = lp
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(boxSize, boxSize).apply {
+                    topMargin = dp(8)
+                }
                 setOnClickListener { previewShortcut(sc) }
             }
             bubble.addView(iv)
@@ -752,13 +751,14 @@ class MainActivity : Activity(), ChatServerListener {
             val previewTv = TextView(this).apply {
                 text = "加载预览中..."
                 textSize = 12f
+                maxLines = 6
                 setTextColor(Color.parseColor("#374151"))
                 setBackgroundColor(Color.parseColor("#F3F4F6"))
                 setPadding(12, 10, 12, 10)
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 10 }
+                ).apply { topMargin = dp(8) }
                 layoutParams = lp
             }
             bubble.addView(previewTv)

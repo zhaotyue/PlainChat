@@ -31,12 +31,12 @@ object WebChatPage {
   .msg-row.server { align-self: flex-end; align-items: flex-end; }
   .msg-row.web { align-self: flex-start; align-items: flex-start; }
   .msg-meta { font-size: 11px; color: #6b7280; margin-bottom: 3px; }
-  .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; cursor: pointer; }
+  .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; overflow-wrap: anywhere; cursor: pointer; }
   .msg-row.server .bubble { background: #2563eb; color: #ffffff; border-bottom-right-radius: 3px; }
   .msg-row.web .bubble { background: #ffffff; color: #1f2328; border: 1px solid #e5e7eb; border-bottom-left-radius: 3px; }
   .recalled { font-style: italic; opacity: 0.72; font-size: 13px; }
-  .file-card { margin-top: 4px; font-size: 12px; opacity: 0.9; }
-  .preview-box { margin-top: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,0.05); font-size: 12px; max-width: 172px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+  .file-card { font-size: 12px; font-weight: 600; max-width: 160px; white-space: normal; word-break: break-all; }
+  .preview-box { margin-top: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,0.05); font-size: 12px; width: 160px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
   .preview-box.img-crop-box { width: 160px; height: 160px; padding: 0; overflow: hidden; border-radius: 8px; background: rgba(0,0,0,0.08); }
   .preview-box.img-crop-box img { width: 160px; height: 160px; object-fit: cover; object-position: top center; border-radius: 8px; display: block; }
   .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
@@ -169,6 +169,16 @@ object WebChatPage {
     } else {
       showToast(fallbackCopyText(val) ? "已复制" : "复制失败");
     }
+  }
+
+  function formatCompactFileLabel(sc) {
+    const name = (sc && sc.displayName) ? String(sc.displayName) : "";
+    const dot = name.lastIndexOf(".");
+    if (dot > 0 && dot < name.length - 1) {
+      const ext = name.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (ext) return ext + "文件";
+    }
+    return "文件";
   }
 
   function getMsgCopyValue(m) {
@@ -471,24 +481,22 @@ object WebChatPage {
         sp.className = "recalled";
         sp.textContent = m.text || "已撤回";
         bubble.appendChild(sp);
+      } else if (m.kind === "FILE" && m.fileShortcut) {
+        const fInfo = document.createElement("div");
+        fInfo.className = "file-card";
+        fInfo.textContent = formatCompactFileLabel(m.fileShortcut);
+        bubble.appendChild(fInfo);
+
+        if (canInlinePreviewFile(m.fileShortcut)) {
+          const pBox = document.createElement("div");
+          pBox.className = "preview-box";
+          bubble.appendChild(pBox);
+          renderInlinePreview(pBox, m.fileShortcut);
+        }
       } else {
         const txtDiv = document.createElement("div");
         txtDiv.textContent = m.text || "";
         bubble.appendChild(txtDiv);
-
-        if (m.kind === "FILE" && m.fileShortcut) {
-          const fInfo = document.createElement("div");
-          fInfo.className = "file-card";
-          fInfo.textContent = "文件: " + m.fileShortcut.displayName + " (" + (m.fileShortcut.sizeBytes || 0) + " B)";
-          bubble.appendChild(fInfo);
-
-          if (canInlinePreviewFile(m.fileShortcut)) {
-            const pBox = document.createElement("div");
-            pBox.className = "preview-box";
-            bubble.appendChild(pBox);
-            renderInlinePreview(pBox, m.fileShortcut);
-          }
-        }
       }
 
       let pressTimer = null;

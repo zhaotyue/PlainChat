@@ -40,9 +40,10 @@ object WebChatPage {
   .msg-row.web .bubble { border-bottom-left-radius: 3px; }
   .recalled { font-style: italic; opacity: 0.72; font-size: 13px; }
   .file-card { font-size: 12px; font-weight: 600; max-width: 160px; white-space: normal; word-break: break-all; }
-  .preview-box { margin-top: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,0.06); font-size: 12px; width: 160px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+  .preview-box { margin-top: 6px; padding: 8px; border-radius: 8px; background: rgba(0,0,0,0.06); font-size: 12px; width: 160px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
   .preview-box.img-crop-box { width: 160px; height: 160px; padding: 0; overflow: hidden; border-radius: 8px; background: rgba(0,0,0,0.08); }
   .preview-box.img-crop-box img { width: 160px; height: 160px; object-fit: cover; object-position: top center; border-radius: 8px; display: block; }
+  .preview-card-btn { width: 160px; min-height: 76px; margin-top: 6px; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.06); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 12px; text-align: center; }
   .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
   .input-bar input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
   button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; }
@@ -51,6 +52,7 @@ object WebChatPage {
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
   .modal-card button.danger { color: #b91c1c; }
   .media-stage { max-width: 100%; max-height: 65vh; border-radius: 6px; object-fit: contain; }
+  .text-modal-pre { width: 100%; max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; background: #f3f4f6; color: #1f2328; padding: 10px; border-radius: 6px; }
   .copy-toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: rgba(17, 24, 39, 0.92); color: #fff; padding: 8px 18px; border-radius: 20px; font-size: 13px; font-weight: 600; display: none; z-index: 9999; pointer-events: none; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
 </style>
 </head>
@@ -110,6 +112,16 @@ object WebChatPage {
     { bg: "#ffedd5", fg: "#7c2d12", border: "#fed7aa" },
     { bg: "#e0e7ff", fg: "#312e81", border: "#c7d2fe" }
   ];
+
+  const IMAGE_EXTS = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"];
+  const AUDIO_EXTS = [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"];
+  const VIDEO_EXTS = [".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"];
+  const TEXT_EXTS = [
+    ".txt", ".md", ".markdown", ".json", ".log", ".csv",
+    ".xml", ".yaml", ".yml", ".ini", ".conf", ".toml",
+    ".html", ".htm", ".css", ".js", ".ts", ".kt", ".java", ".py", ".sh", ".sql"
+  ];
+  const OFFICE_EXTS = [".docx", ".xlsx", ".doc", ".xls", ".pptx", ".ppt"];
 
   function hashKey(str) {
     const s = String(str || "");
@@ -363,41 +375,84 @@ object WebChatPage {
     if (!sc) return false;
     const name = (sc.displayName || "").toLowerCase();
     const mime = (sc.mimeType || "").toLowerCase();
-    return mime.startsWith("image/") ||
-      [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"].some(e => name.endsWith(e));
+    return mime.startsWith("image/") || IMAGE_EXTS.some(e => name.endsWith(e));
   }
 
-  function isImageOrMedia(sc) {
+  function isAudioFile(sc) {
     if (!sc) return false;
     const name = (sc.displayName || "").toLowerCase();
     const mime = (sc.mimeType || "").toLowerCase();
-    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
-      return true;
+    return mime.startsWith("audio/") || AUDIO_EXTS.some(e => name.endsWith(e));
+  }
+
+  function isVideoFile(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    return mime.startsWith("video/") || VIDEO_EXTS.some(e => name.endsWith(e));
+  }
+
+  function isPdfFile(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    return mime === "application/pdf" || name.endsWith(".pdf");
+  }
+
+  function isTextLikeFile(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    return mime.startsWith("text/") || TEXT_EXTS.some(e => name.endsWith(e));
+  }
+
+  function isOfficeFile(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    return OFFICE_EXTS.some(e => name.endsWith(e));
+  }
+
+  function isImageOrMedia(sc) {
+    return isImageFile(sc) || isAudioFile(sc) || isVideoFile(sc);
+  }
+
+  async function openTextPreviewModal(sc) {
+    if (!sc) return;
+    const url = "/api/file/" + encodeURIComponent(sc.fileId);
+    document.getElementById("mediaTitle").textContent = sc.displayName || "文本预览";
+    mediaBody.innerHTML = "";
+    const pre = document.createElement("pre");
+    pre.className = "text-modal-pre";
+    pre.textContent = "加载中...";
+    mediaBody.appendChild(pre);
+    mediaModal.style.display = "flex";
+    try {
+      const resp = await fetch(url);
+      const txt = await resp.text();
+      pre.textContent = txt.slice(0, 8000) + (txt.length > 8000 ? "\n...(已截断)" : "");
+    } catch (e) {
+      pre.textContent = "文本读取失败";
     }
-    const exts = [
-      ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
-      ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus",
-      ".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"
-    ];
-    return exts.some(ext => name.endsWith(ext));
   }
 
   function openMediaPreview(sc) {
     if (!sc) return;
+    if (isTextLikeFile(sc)) {
+      openTextPreviewModal(sc);
+      return;
+    }
     const url = "/api/file/" + encodeURIComponent(sc.fileId);
-    const name = (sc.displayName || "").toLowerCase();
-    const mime = (sc.mimeType || "").toLowerCase();
     document.getElementById("mediaTitle").textContent = sc.displayName || "媒体预览";
     mediaBody.innerHTML = "";
 
-    if (mime.startsWith("audio/") || [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"].some(e => name.endsWith(e))) {
+    if (isAudioFile(sc)) {
       const au = document.createElement("audio");
       au.src = url;
       au.controls = true;
       au.autoplay = true;
       au.style.width = "100%";
       mediaBody.appendChild(au);
-    } else if (mime.startsWith("video/") || [".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp"].some(e => name.endsWith(e))) {
+    } else if (isVideoFile(sc)) {
       const vid = document.createElement("video");
       vid.src = url;
       vid.controls = true;
@@ -528,46 +583,53 @@ object WebChatPage {
     reconnectDelay = Math.min(reconnectDelay * 1.5, 8000);
   }
 
-  function canInlinePreviewFile(sc) {
-    if (!sc) return false;
-    const name = (sc.displayName || "").toLowerCase();
-    const mime = (sc.mimeType || "").toLowerCase();
-    return isImageFile(sc) ||
-      mime.startsWith("text/") ||
-      mime === "application/pdf" ||
-      name.endsWith(".pdf") ||
-      name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".json") || name.endsWith(".log");
-  }
-
   async function renderInlinePreview(container, sc) {
     const url = "/api/file/" + encodeURIComponent(sc.fileId);
-    const name = (sc.displayName || "").toLowerCase();
-    const mime = (sc.mimeType || "").toLowerCase();
 
     try {
       if (isImageFile(sc)) {
-        container.classList.add("img-crop-box");
+        container.className = "preview-box img-crop-box";
         const img = document.createElement("img");
         img.src = url;
         container.innerHTML = "";
         container.appendChild(img);
-      } else if (mime === "application/pdf" || name.endsWith(".pdf")) {
-        container.innerHTML = "加载预览中...";
-        const iframe = document.createElement("iframe");
-        iframe.src = url;
-        iframe.style.width = "100%";
-        iframe.style.height = "150px";
-        iframe.style.border = "none";
-        container.innerHTML = "";
-        container.appendChild(iframe);
-      } else {
-        container.innerHTML = "加载预览中...";
+      } else if (isTextLikeFile(sc)) {
+        container.className = "preview-box";
+        container.textContent = "加载预览中...";
         const resp = await fetch(url);
         const txt = await resp.text();
-        container.textContent = txt.slice(0, 1200) + (txt.length > 1200 ? "\n...(已截断)" : "");
+        container.textContent = txt.slice(0, 800) + (txt.length > 800 ? "\n...(已截断)" : "");
+      } else if (isPdfFile(sc)) {
+        container.className = "preview-card-btn";
+        container.innerHTML = "<div>📄 PDF 文档</div><div style='opacity:0.75;font-size:11px;'>点按打开查看</div>";
+        container.addEventListener("click", function(e) {
+          e.stopPropagation();
+          window.open(url, "_blank");
+        });
+      } else if (isAudioFile(sc)) {
+        container.className = "preview-card-btn";
+        container.innerHTML = "<div>🎵 音频文件</div><div style='opacity:0.75;font-size:11px;'>点按播放预览</div>";
+        container.addEventListener("click", function(e) {
+          e.stopPropagation();
+          openMediaPreview(sc);
+        });
+      } else if (isVideoFile(sc)) {
+        container.className = "preview-card-btn";
+        container.innerHTML = "<div>🎬 视频文件</div><div style='opacity:0.75;font-size:11px;'>点按播放预览</div>";
+        container.addEventListener("click", function(e) {
+          e.stopPropagation();
+          openMediaPreview(sc);
+        });
+      } else if (isOfficeFile(sc)) {
+        container.className = "preview-card-btn";
+        container.innerHTML = "<div>📑 文档文件</div><div style='opacity:0.75;font-size:11px;'>长按可下载或打开</div>";
+      } else {
+        container.className = "preview-card-btn";
+        container.innerHTML = "<div>📎 附件</div><div style='opacity:0.75;font-size:11px;'>长按可下载文件</div>";
       }
     } catch (e) {
-      container.textContent = "预览失败，请尝试下载文件";
+      container.className = "preview-box";
+      container.textContent = "预览加载失败，可长按下载";
     }
   }
 
@@ -691,12 +753,10 @@ object WebChatPage {
         fInfo.textContent = formatCompactFileLabel(m.fileShortcut);
         bubble.appendChild(fInfo);
 
-        if (canInlinePreviewFile(m.fileShortcut)) {
-          const pBox = document.createElement("div");
-          pBox.className = "preview-box";
-          bubble.appendChild(pBox);
-          renderInlinePreview(pBox, m.fileShortcut);
-        }
+        const pBox = document.createElement("div");
+        pBox.className = "preview-box";
+        bubble.appendChild(pBox);
+        renderInlinePreview(pBox, m.fileShortcut);
       } else {
         const txtDiv = document.createElement("div");
         txtDiv.textContent = m.text || "";
@@ -716,9 +776,15 @@ object WebChatPage {
       };
 
       bubble.addEventListener("click", function() {
-        if (m.kind === "FILE" && m.fileShortcut && isImageOrMedia(m.fileShortcut)) {
-          openMediaPreview(m.fileShortcut);
-          return;
+        if (m.kind === "FILE" && m.fileShortcut) {
+          if (isImageOrMedia(m.fileShortcut) || isTextLikeFile(m.fileShortcut)) {
+            openMediaPreview(m.fileShortcut);
+            return;
+          }
+          if (isPdfFile(m.fileShortcut)) {
+            window.open("/api/file/" + encodeURIComponent(m.fileShortcut.fileId), "_blank");
+            return;
+          }
         }
         if (m.kind !== "RECALLED") {
           copyText(getMsgCopyValue(m));
@@ -845,7 +911,7 @@ object WebChatPage {
 
   document.getElementById("actPreview").addEventListener("click", function() {
     if (activeMsg && activeMsg.fileShortcut) {
-      if (isImageOrMedia(activeMsg.fileShortcut)) {
+      if (isImageOrMedia(activeMsg.fileShortcut) || isTextLikeFile(activeMsg.fileShortcut)) {
         openMediaPreview(activeMsg.fileShortcut);
       } else {
         window.open("/api/file/" + encodeURIComponent(activeMsg.fileShortcut.fileId), "_blank");

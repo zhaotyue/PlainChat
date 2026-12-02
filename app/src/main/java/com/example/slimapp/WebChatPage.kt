@@ -40,11 +40,12 @@ object WebChatPage {
   .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
   .panel-bottom { background: #fff; border-top: 1px solid #e5e7eb; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
   .file-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .file-name-label { flex: 1; min-width: 120px; font-size: 12px; color: #4b5563; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-name-label { flex: 1; min-width: 140px; font-size: 12px; color: #4b5563; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .send-row { display: flex; align-items: center; gap: 8px; }
   .send-row input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
   button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
-  button.btn-send-file { padding: 7px 14px; border: none; border-radius: 8px; background: #0f766e; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
+  button.btn-pick { padding: 7px 12px; border: none; border-radius: 8px; background: #0f766e; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
+  button.btn-send-file { padding: 7px 14px; border: none; border-radius: 8px; background: #0369a1; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
   .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
@@ -66,12 +67,13 @@ object WebChatPage {
   <div class="panel-bottom">
     <div class="file-row">
       <input id="fileInput" type="file" style="display:none;" />
+      <button id="pickFileBtn" type="button" class="btn-pick">选择文件</button>
       <button id="sendFileBtn" type="button" class="btn-send-file">发送文件</button>
-      <span id="pickedFileName" class="file-name-label">点击“发送文件”选择并上传文件</span>
+      <span id="pickedFileName" class="file-name-label">未选择文件</span>
     </div>
     <div class="send-row">
-      <input id="msgInput" type="text" placeholder="输入要发送的消息..." />
-      <button id="sendBtn" type="button" class="btn-primary">发送消息</button>
+      <input id="msgInput" type="text" placeholder="输入消息..." />
+      <button id="sendBtn" type="button" class="btn-primary">发送</button>
     </div>
   </div>
 
@@ -108,6 +110,7 @@ object WebChatPage {
   let reconnectTimer = null;
   let reconnectDelay = 1000;
   let activeMsg = null;
+  let selectedFile = null;
 
   const connBadge = document.getElementById("connBadge");
   const chatList = document.getElementById("chatList");
@@ -293,7 +296,10 @@ object WebChatPage {
   }
 
   async function uploadSelectedFile(file) {
-    if (!file) return;
+    if (!file) {
+      alert("请先点击“选择文件”");
+      return;
+    }
     if (authStatus !== "APPROVED") {
       alert("请先在手机服务端授权当前网页设备");
       return;
@@ -312,6 +318,7 @@ object WebChatPage {
         body: file
       });
       if (resp.ok) {
+        selectedFile = null;
         pickedFileName.textContent = "已发送: " + (file.name || "上传文件");
         setStatus("已授权连接", "status-ok");
       } else {
@@ -331,7 +338,7 @@ object WebChatPage {
       tip.style.cssText = "text-align:center;color:#6b7280;margin-top:32px;font-size:14px;";
       tip.textContent = authStatus === "REVOKED"
         ? "当前设备授权已被移除，请在手机端重新授权后刷新或等待连接。"
-        : "设备尚未通过手机端授权，请在手机端确认接入（下方支持发送消息与发送文件）。";
+        : "设备尚未通过手机端授权，请在手机端确认接入。";
       chatList.appendChild(tip);
       return;
     }
@@ -410,18 +417,21 @@ object WebChatPage {
     }
   });
 
-  document.getElementById("sendFileBtn").addEventListener("click", function() {
-    if (authStatus !== "APPROVED") {
-      alert("请先在手机服务端授权当前网页设备");
-      return;
-    }
+  document.getElementById("pickFileBtn").addEventListener("click", function() {
     fileInput.value = "";
     fileInput.click();
   });
 
   fileInput.addEventListener("change", function() {
     const f = fileInput.files && fileInput.files[0];
-    if (f) uploadSelectedFile(f);
+    if (f) {
+      selectedFile = f;
+      pickedFileName.textContent = f.name + " (" + f.size + " B)";
+    }
+  });
+
+  document.getElementById("sendFileBtn").addEventListener("click", function() {
+    uploadSelectedFile(selectedFile);
   });
 
   function sendCurrentText() {

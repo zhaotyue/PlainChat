@@ -39,8 +39,9 @@ object WebChatPage {
   .preview-box { margin-top: 6px; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
   .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
   .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; gap: 8px; }
-  .input-bar input { flex: 1; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
-  .input-bar button { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
+  .input-bar input[type="text"] { flex: 1; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+  .input-bar button { padding: 8px 12px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
+  .input-bar button.sec { background: #4b5563; }
   .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
@@ -59,6 +60,8 @@ object WebChatPage {
   </div>
   <div id="chatList" class="chat-list"></div>
   <div class="input-bar">
+    <input id="fileInput" type="file" style="display:none;" />
+    <button id="pickFileBtn" type="button" class="sec">发文件</button>
     <input id="msgInput" type="text" placeholder="输入消息..." />
     <button id="sendBtn" type="button">发送</button>
   </div>
@@ -100,6 +103,7 @@ object WebChatPage {
   const connBadge = document.getElementById("connBadge");
   const chatList = document.getElementById("chatList");
   const msgInput = document.getElementById("msgInput");
+  const fileInput = document.getElementById("fileInput");
   const actionModal = document.getElementById("actionModal");
 
   function setStatus(text, cls) {
@@ -278,6 +282,30 @@ object WebChatPage {
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
 
+  async function uploadSelectedFile(file) {
+    if (!file || authStatus !== "APPROVED") return;
+    setStatus("上传文件中...", "status-warn");
+    try {
+      const resp = await fetch("/api/upload", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Device-Id": encodeURIComponent(deviceId),
+          "X-File-Name": encodeURIComponent(file.name || "上传文件"),
+          "X-File-Mime": encodeURIComponent(file.type || "application/octet-stream")
+        },
+        body: file
+      });
+      if (resp.ok) {
+        setStatus("已授权连接", "status-ok");
+      } else {
+        setStatus("上传失败", "status-warn");
+      }
+    } catch (e) {
+      setStatus("上传出错", "status-warn");
+    }
+  }
+
   function renderMessages() {
     chatList.innerHTML = "";
     if (authStatus !== "APPROVED") {
@@ -362,6 +390,17 @@ object WebChatPage {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "hello", deviceId: deviceId, deviceName: deviceName }));
     }
+  });
+
+  document.getElementById("pickFileBtn").addEventListener("click", function() {
+    if (authStatus !== "APPROVED") return;
+    fileInput.value = "";
+    fileInput.click();
+  });
+
+  fileInput.addEventListener("change", function() {
+    const f = fileInput.files && fileInput.files[0];
+    if (f) uploadSelectedFile(f);
   });
 
   function sendCurrentText() {

@@ -12,8 +12,10 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -25,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -69,6 +72,7 @@ class MainActivity : Activity(), ChatServerListener {
     private val pickFileRequestCode = 1001
     private val saveFileRequestCode = 1002
     private var pendingExportShortcut: FileShortcut? = null
+    private var pendingInstallShortcut: FileShortcut? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -248,7 +252,116 @@ class MainActivity : Activity(), ChatServerListener {
             listOf(".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus").any { lower.endsWith(it) }
     }
 
+    private fun isApk(sc: FileShortcut): Boolean {
+        val lower = sc.displayName.lowercase()
+        val mime = sc.mimeType.lowercase()
+        return mime == "application/vnd.android.package-archive" || lower.endsWith(".apk")
+    }
+
     private fun isMediaOrImage(sc: FileShortcut): Boolean = isImage(sc) || isVideo(sc) || isAudio(sc)
+
+    private fun materializeApkToCache(sc: FileShortcut): File? {
+        val apkDir = File(cacheDir, "apks").apply { mkdirs() }
+        val safeName = sc.displayName
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .takeLast(60)
+            .let { if (it.lowercase().endsWith(".apk")) it else "${sc.fileId}.apk" }
+        val targetFile = File(apkDir, "${sc.fileId}_$safeName")
+
+        val raw = sc.sourceUriOrPath
+        val srcUri = if (raw.startsWith("/")) Uri.fromFile(File(raw)) else Uri.parse(raw)
+
+        val ok = runCatching {
+            val inputStream = if (srcUri.scheme == "file") {
+                val f = File(srcUri.path ?: return@runCatching false)
+                if (!f.exists() || !f.canRead()) return@runCatching false
+                f.inputStream()
+            } else {
+                contentResolver.openInputStream(srcUri)
+            } ?: return@runCatching false
+
+            inputStream.use { inp ->
+                FileOutputStream(targetFile).use { out ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            }
+            targetFile.exists() && targetFile.length() > 0L
+        }.getOrDefault(false)
+
+        return if (ok) targetFile else null
+    }
+
+    private fun launchSystemInstaller(apkFile: File) {
+        val authority = "$packageName.fileprovider"
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(this, authority, apkFile)
+        }.getOrElse {
+            Toast.makeText(this, "安装包路径授权失败，请检查 FileProvider 配置", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        val resInfoList = packageManager.queryIntentActivities(intent, 0)
+        for (resolveInfo in resInfoList) {
+            val targetPackage = resolveInfo.activityInfo?.packageName
+            if (!targetPackage.isNullOrBlank()) {
+                grantUriPermission(targetPackage, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        val launched = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+        if (!launched) {
+            Toast.makeText(this, "未找到可用的系统安装程序", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun installApkShortcut(sc: FileShortcut) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!packageManager.canRequestPackageInstalls()) {
+                pendingInstallShortcut = sc
+                val ok = runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!ok) {
+                    Toast.makeText(this, "请在系统设置中允许安装未知应用", Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
+        }
+
+        Toast.makeText(this, "正在准备安装包...", Toast.LENGTH_SHORT).show()
+        runIo {
+            val cachedApk = materializeApkToCache(sc)
+            runOnUiThread {
+                if (cachedApk == null) {
+                    Toast.makeText(this, "无法读取 APK 文件，安装已取消", Toast.LENGTH_SHORT).show()
+                } else {
+                    launchSystemInstaller(cachedApk)
+                }
+            }
+        }
+    }
 
     private fun previewShortcut(sc: FileShortcut) {
         when {
@@ -256,6 +369,10 @@ class MainActivity : Activity(), ChatServerListener {
             isVideo(sc) -> showVideoPreviewDialog(sc)
             isAudio(sc) -> showAudioPreviewDialog(sc)
             else -> {
+                if (isApk(sc)) {
+                    installApkShortcut(sc)
+                    return
+                }
                 val lower = sc.displayName.lowercase()
                 val mime = sc.mimeType.lowercase()
                 if (mime == "application/pdf" || lower.endsWith(".pdf")) {
@@ -477,6 +594,16 @@ class MainActivity : Activity(), ChatServerListener {
         }
         refreshLanAddressBanner()
         renderAll()
+
+        val waitingApk = pendingInstallShortcut
+        if (waitingApk != null) {
+            val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                packageManager.canRequestPackageInstalls()
+            if (allowed) {
+                pendingInstallShortcut = null
+                installApkShortcut(waitingApk)
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -821,7 +948,7 @@ class MainActivity : Activity(), ChatServerListener {
                 minimumWidth = 80
                 setOnClickListener {
                     val sc = msg.fileShortcut
-                    if (msg.kind == MessageKind.FILE && sc != null && isMediaOrImage(sc)) {
+                    if (msg.kind == MessageKind.FILE && sc != null && (isMediaOrImage(sc) || isApk(sc))) {
                         previewShortcut(sc)
                     } else if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
                         copyTextToClipboard(msg.text)

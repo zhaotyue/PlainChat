@@ -418,18 +418,3 @@ object WebChatPage {
         """.trimIndent()
     }
 }
-        """.trimIndent()
-    }
-}
-        """.trimIndent()
-    }
-}
-        """.trimIndent()
-    }
-}
-        """.trimIndent()
-    }
-}
-        """.trimIndent()
-    }
-}

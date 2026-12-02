@@ -27,7 +27,7 @@ object WebChatPage {
   .device-bar input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
   .device-bar button { padding: 6px 10px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
   .chat-list { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-  .msg-row { display: flex; flex-direction: column; max-width: 78%; }
+  .msg-row { display: flex; flex-direction: column; max-width: 82%; }
   .msg-row.server { align-self: flex-end; align-items: flex-end; }
   .msg-row.web { align-self: flex-start; align-items: flex-start; }
   .msg-meta { font-size: 11px; color: #6b7280; margin-bottom: 3px; }
@@ -36,8 +36,9 @@ object WebChatPage {
   .msg-row.web .bubble { background: #ffffff; color: #1f2328; border: 1px solid #e5e7eb; border-bottom-left-radius: 3px; }
   .recalled { font-style: italic; opacity: 0.72; font-size: 13px; }
   .file-card { margin-top: 4px; font-size: 12px; opacity: 0.9; }
-  .preview-box { margin-top: 6px; padding: 8px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
-  .preview-box img { max-width: 100%; max-height: 180px; border-radius: 4px; display: block; }
+  .preview-box { margin-top: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,0.05); font-size: 12px; max-width: 172px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+  .preview-box.img-crop-box { width: 160px; height: 160px; padding: 0; overflow: hidden; border-radius: 8px; background: rgba(0,0,0,0.08); }
+  .preview-box.img-crop-box img { width: 160px; height: 160px; object-fit: cover; object-position: top center; border-radius: 8px; display: block; }
   .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
   .input-bar input[type="text"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
   button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; }
@@ -45,7 +46,7 @@ object WebChatPage {
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 360px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
   .modal-card button.danger { color: #b91c1c; }
-  .media-stage { max-width: 100%; max-height: 60vh; border-radius: 6px; }
+  .media-stage { max-width: 100%; max-height: 65vh; border-radius: 6px; object-fit: contain; }
   .copy-toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: rgba(17, 24, 39, 0.92); color: #fff; padding: 8px 18px; border-radius: 20px; font-size: 13px; font-weight: 600; display: none; z-index: 9999; pointer-events: none; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
 </style>
 </head>
@@ -70,7 +71,7 @@ object WebChatPage {
   <div id="copyToast" class="copy-toast">已复制</div>
 
   <div id="mediaModal" class="modal-mask">
-    <div class="modal-card" style="max-width:480px;align-items:center;">
+    <div class="modal-card" style="max-width:520px;align-items:center;">
       <div id="mediaTitle" style="font-weight:600;font-size:14px;width:100%;">媒体预览</div>
       <div id="mediaBody" style="width:100%;display:flex;justify-content:center;"></div>
       <button id="mediaClose" type="button" style="text-align:center;width:100%;">关闭预览</button>
@@ -177,6 +178,14 @@ object WebChatPage {
       return m.fileShortcut.displayName || m.text || "";
     }
     return m.text || "";
+  }
+
+  function isImageFile(sc) {
+    if (!sc) return false;
+    const name = (sc.displayName || "").toLowerCase();
+    const mime = (sc.mimeType || "").toLowerCase();
+    return mime.startsWith("image/") ||
+      [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"].some(e => name.endsWith(e));
   }
 
   function isImageOrMedia(sc) {
@@ -336,7 +345,7 @@ object WebChatPage {
     if (!sc) return false;
     const name = (sc.displayName || "").toLowerCase();
     const mime = (sc.mimeType || "").toLowerCase();
-    return mime.startsWith("image/") ||
+    return isImageFile(sc) ||
       mime.startsWith("text/") ||
       mime === "application/pdf" ||
       name.endsWith(".pdf") ||
@@ -344,29 +353,31 @@ object WebChatPage {
   }
 
   async function renderInlinePreview(container, sc) {
-    container.innerHTML = "加载预览中...";
     const url = "/api/file/" + encodeURIComponent(sc.fileId);
     const name = (sc.displayName || "").toLowerCase();
     const mime = (sc.mimeType || "").toLowerCase();
 
     try {
-      if (mime.startsWith("image/")) {
+      if (isImageFile(sc)) {
+        container.classList.add("img-crop-box");
         const img = document.createElement("img");
         img.src = url;
         container.innerHTML = "";
         container.appendChild(img);
       } else if (mime === "application/pdf" || name.endsWith(".pdf")) {
+        container.innerHTML = "加载预览中...";
         const iframe = document.createElement("iframe");
         iframe.src = url;
         iframe.style.width = "100%";
-        iframe.style.height = "180px";
+        iframe.style.height = "150px";
         iframe.style.border = "none";
         container.innerHTML = "";
         container.appendChild(iframe);
       } else {
+        container.innerHTML = "加载预览中...";
         const resp = await fetch(url);
         const txt = await resp.text();
-        container.textContent = txt.slice(0, 3000) + (txt.length > 3000 ? "\n...(已截断)" : "");
+        container.textContent = txt.slice(0, 1200) + (txt.length > 1200 ? "\n...(已截断)" : "");
       }
     } catch (e) {
       container.textContent = "预览失败，请尝试下载文件";

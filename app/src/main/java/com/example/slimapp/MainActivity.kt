@@ -17,7 +17,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 class MainActivity : Activity(), ChatServerListener {
@@ -222,7 +221,7 @@ class MainActivity : Activity(), ChatServerListener {
         if (list.isEmpty()) {
             val emptyTv = TextView(this).apply {
                 text = "暂无网页设备接入（长按设备名可重命名/授权/移除）"
-                textSize = 12sp
+                textSize = 12f
                 setTextColor(Color.parseColor("#6B7280"))
             }
             deviceStrip.addView(emptyTv)
@@ -238,7 +237,7 @@ class MainActivity : Activity(), ChatServerListener {
                     else -> "[离线]"
                 }
                 text = "${dev.deviceName} $badge"
-                textSize = 12sp
+                textSize = 12f
                 setTextColor(if (dev.status == AuthStatus.APPROVED) Color.parseColor("#111827") else Color.parseColor("#92400E"))
                 background = GradientDrawable().apply {
                     cornerRadius = 24f
@@ -318,7 +317,7 @@ class MainActivity : Activity(), ChatServerListener {
 
             val senderLabel = TextView(this).apply {
                 text = if (isServer) "手机服务端" else msg.peerDeviceName
-                textSize = 11sp
+                textSize = 11f
                 setTextColor(Color.parseColor("#6B7280"))
                 setPadding(6, 0, 6, 4)
             }
@@ -341,9 +340,7 @@ class MainActivity : Activity(), ChatServerListener {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    // 限制最大宽度交给子视图控制
-                }
+                )
                 minimumWidth = 80
                 setOnLongClickListener {
                     showMessageActionsDialog(msg)
@@ -358,7 +355,7 @@ class MainActivity : Activity(), ChatServerListener {
                     MessageKind.FILE -> "${msg.fileShortcut?.displayName ?: msg.text} (${msg.fileShortcut?.sizeBytes ?: 0L} B)"
                     MessageKind.TEXT -> msg.text
                 }
-                textSize = if (msg.kind == MessageKind.RECALLED) 13sp else 14sp
+                textSize = if (msg.kind == MessageKind.RECALLED) 13f else 14f
                 setTextColor(
                     when {
                         msg.kind == MessageKind.RECALLED -> Color.parseColor("#6B7280")
@@ -440,7 +437,7 @@ class MainActivity : Activity(), ChatServerListener {
         if (isText || isOffice) {
             val previewTv = TextView(this).apply {
                 text = "加载预览中..."
-                textSize = 12sp
+                textSize = 12f
                 setTextColor(Color.parseColor("#374151"))
                 setBackgroundColor(Color.parseColor("#F3F4F6"))
                 setPadding(12, 10, 12, 10)

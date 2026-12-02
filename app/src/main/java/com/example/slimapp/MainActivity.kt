@@ -3,6 +3,7 @@ package com.example.slimapp
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -26,6 +28,7 @@ class MainActivity : Activity(), ChatServerListener {
     private lateinit var store: ChatStore
     private lateinit var server: LocalChatServer
 
+    private lateinit var topBar: LinearLayout
     private lateinit var tvLanInfo: TextView
     private lateinit var deviceStrip: LinearLayout
     private lateinit var chatScrollView: ScrollView
@@ -40,11 +43,14 @@ class MainActivity : Activity(), ChatServerListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        topBar = findViewById(R.id.tvLanInfo).parent as LinearLayout
         tvLanInfo = findViewById(R.id.tvLanInfo)
         deviceStrip = findViewById(R.id.deviceStrip)
         chatScrollView = findViewById(R.id.chatScrollView)
         chatContainer = findViewById(R.id.chatContainer)
         etMessage = findViewById(R.id.etMessage)
+
+        applyTopStatusBarInset(topBar)
 
         store = ChatStore(this)
         val appTitle = getString(R.string.app_name)
@@ -77,23 +83,46 @@ class MainActivity : Activity(), ChatServerListener {
                 .setTitle("清除缓存与记录")
                 .setMessage("将清空聊天记录、快捷方式索引与预览缓存（保留已授权设备配置，不会删除手机原始文件），是否继续？")
                 .setPositiveButton("确定") { _, _ ->
-                    server.clearAllCache()
-                    Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
+                    ioPool.execute {
+                        server.clearAllCache()
+                        runOnUiThread {
+                            Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
                 .setNegativeButton("取消", null)
                 .show()
         }
 
         findViewById<Button>(R.id.btnSend).setOnClickListener {
-            val text = etMessage.text.toString()
-            if (server.sendServerText(text) != null) {
-                etMessage.setText("")
+            val text = etMessage.text.toString().trim()
+            if (text.isEmpty()) return@setOnClickListener
+            etMessage.setText("")
+            ioPool.execute {
+                server.sendServerText(text)
             }
         }
 
         server.start()
         refreshLanAddressBanner()
         renderAll()
+    }
+
+    private fun applyTopStatusBarInset(targetView: View) {
+        val basePad = (10f * resources.displayMetrics.density).toInt()
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
+        targetView.setPadding(basePad, basePad + statusBarPx, basePad, basePad)
+
+        targetView.setOnApplyWindowInsetsListener { v, insets ->
+            val topInset = runCatching {
+                val method = insets.javaClass.getMethod("getSystemWindowInsetTop")
+                (method.invoke(insets) as? Int) ?: statusBarPx
+            }.getOrDefault(statusBarPx)
+            val safeTop = maxOf(topInset, statusBarPx)
+            v.setPadding(basePad, basePad + safeTop, basePad, basePad)
+            insets
+        }
     }
 
     override fun onResume() {
@@ -127,13 +156,16 @@ class MainActivity : Activity(), ChatServerListener {
             if (takeFlags != 0) {
                 runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
-            val meta = queryFileMeta(uri)
-            server.sendServerFileShortcut(
-                uri = uri,
-                displayName = meta.first,
-                sizeBytes = meta.second,
-                mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
-            )
+            val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+            ioPool.execute {
+                val meta = queryFileMeta(uri)
+                server.sendServerFileShortcut(
+                    uri = uri,
+                    displayName = meta.first,
+                    sizeBytes = meta.second,
+                    mimeType = mime
+                )
+            }
         } else if (requestCode == saveFileRequestCode) {
             val dstUri = data.data ?: return
             val sc = pendingExportShortcut ?: return
@@ -272,9 +304,9 @@ class MainActivity : Activity(), ChatServerListener {
             .setTitle(dev.deviceName)
             .setItems(actions.toTypedArray()) { _, which ->
                 when (actions[which]) {
-                    "授权接入" -> server.approveDevice(dev.deviceId)
+                    "授权接入" -> ioPool.execute { server.approveDevice(dev.deviceId) }
                     "重命名设备" -> showRenameDeviceDialog(dev)
-                    "删除授权（需重新配对）" -> server.revokeDevice(dev.deviceId)
+                    "删除授权（需重新配对）" -> ioPool.execute { server.revokeDevice(dev.deviceId) }
                 }
             }
             .show()
@@ -291,7 +323,7 @@ class MainActivity : Activity(), ChatServerListener {
             .setPositiveButton("保存") { _, _ ->
                 val newName = input.text.toString().trim()
                 if (newName.isNotEmpty()) {
-                    server.renameDevice(dev.deviceId, newName)
+                    ioPool.execute { server.renameDevice(dev.deviceId, newName) }
                 }
             }
             .setNegativeButton("取消", null)
@@ -336,7 +368,6 @@ class MainActivity : Activity(), ChatServerListener {
                     )
                 }
                 setPadding(24, 18, 24, 18)
-                val maxW = (resources.displayMetrics.widthPixels * 0.78f).toInt()
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -346,7 +377,6 @@ class MainActivity : Activity(), ChatServerListener {
                     showMessageActionsDialog(msg)
                     true
                 }
-                tag = maxW
             }
 
             val bodyTv = TextView(this).apply {
@@ -380,50 +410,66 @@ class MainActivity : Activity(), ChatServerListener {
         }
     }
 
+    private fun decodeSampledBitmap(uri: Uri, maxSide: Int = 720): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        }
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+
+        var sample = 1
+        while (w / sample > maxSide || h / sample > maxSide) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        }.getOrNull()
+    }
+
     private fun attachInlinePreviewIfSupported(bubble: LinearLayout, sc: FileShortcut) {
         val lower = sc.displayName.lowercase()
         val mime = sc.mimeType.lowercase()
 
         if (mime.startsWith("image/")) {
-            val uri = Uri.parse(sc.sourceUriOrPath)
-            val bmp = runCatching {
-                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-            }.getOrNull()
-            if (bmp != null) {
-                val iv = ImageView(this).apply {
-                    setImageBitmap(bmp)
-                    adjustViewBounds = true
-                    maxHeight = 420
-                    val lp = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = 10 }
-                    layoutParams = lp
+            val iv = ImageView(this).apply {
+                adjustViewBounds = true
+                maxHeight = 420
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 10 }
+                layoutParams = lp
+            }
+            bubble.addView(iv)
+            ioPool.execute {
+                val bmp = decodeSampledBitmap(Uri.parse(sc.sourceUriOrPath), 720)
+                if (bmp != null) {
+                    runOnUiThread { iv.setImageBitmap(bmp) }
                 }
-                bubble.addView(iv)
             }
             return
         }
 
         if (mime == "application/pdf" || lower.endsWith(".pdf")) {
+            val iv = ImageView(this).apply {
+                adjustViewBounds = true
+                maxHeight = 420
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 10 }
+                layoutParams = lp
+            }
+            bubble.addView(iv)
             ioPool.execute {
                 val cachedPng = OfflinePreviewHelper.renderPdfFirstPageToCache(this, sc)
                 if (cachedPng != null && cachedPng.exists()) {
                     val bmp = runCatching { BitmapFactory.decodeFile(cachedPng.absolutePath) }.getOrNull()
                     if (bmp != null) {
-                        runOnUiThread {
-                            val iv = ImageView(this).apply {
-                                setImageBitmap(bmp)
-                                adjustViewBounds = true
-                                maxHeight = 420
-                                val lp = LinearLayout.LayoutParams(
-                                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                                    LinearLayout.LayoutParams.WRAP_CONTENT
-                                ).apply { topMargin = 10 }
-                                layoutParams = lp
-                            }
-                            bubble.addView(iv)
-                        }
+                        runOnUiThread { iv.setImageBitmap(bmp) }
                     }
                 }
             }
@@ -489,8 +535,8 @@ class MainActivity : Activity(), ChatServerListener {
                             Toast.makeText(this, "无法创建导出文件", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    "撤回" -> server.recallMessage(msg.msgId)
-                    "删除" -> server.deleteMessage(msg.msgId)
+                    "撤回" -> ioPool.execute { server.recallMessage(msg.msgId) }
+                    "删除" -> ioPool.execute { server.deleteMessage(msg.msgId) }
                 }
             }
             .show()

@@ -18,6 +18,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Base64
@@ -38,7 +39,9 @@ class LocalChatServer(
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val workerPool = Executors.newCachedThreadPool()
+    private val workerPool = Executors.newCachedThreadPool { r ->
+        Thread(r, "PlainChat-Net").apply { isDaemon = true }
+    }
     private val running = AtomicBoolean(false)
     private val uploadDir = File(appContext.cacheDir, "web_uploads").apply { mkdirs() }
 
@@ -71,7 +74,7 @@ class LocalChatServer(
     fun start(preferredHttpPort: Int = 8080, preferredHttpsPort: Int = 8443) {
         if (running.getAndSet(true)) return
 
-        workerPool.execute {
+        submitSafe {
             val httpSock = bindServerSocket(preferredHttpPort)
             httpServerSocket = httpSock
             httpPort = httpSock?.localPort ?: 0
@@ -94,10 +97,10 @@ class LocalChatServer(
             }
 
             if (httpSock != null) {
-                workerPool.execute { acceptLoop(httpSock) }
+                submitSafe { acceptLoop(httpSock) }
             }
             httpsServerSocket?.let { sslSock ->
-                workerPool.execute { acceptLoop(sslSock) }
+                submitSafe { acceptLoop(sslSock) }
             }
             notifyUi()
         }
@@ -115,6 +118,15 @@ class LocalChatServer(
         httpsServerSocket = null
         httpsEnabled = false
         notifyUi()
+    }
+
+    private fun submitSafe(block: () -> Unit) {
+        if (workerPool.isShutdown) return
+        runCatching {
+            workerPool.execute {
+                runCatching(block)
+            }
+        }
     }
 
     fun sendServerText(text: String): ChatMessage? {
@@ -263,73 +275,106 @@ class LocalChatServer(
 
     private fun acceptLoop(serverSocket: ServerSocket) {
         while (running.get() && !serverSocket.isClosed) {
-            val client = runCatching { serverSocket.accept() }.getOrNull() ?: break
-            workerPool.execute { handleConnection(client) }
+            val client = try {
+                serverSocket.accept()
+            } catch (_: Exception) {
+                if (!running.get() || serverSocket.isClosed) break
+                continue
+            }
+            submitSafe { handleConnection(client) }
         }
     }
 
     private fun handleConnection(socket: Socket) {
-        socket.use { sock ->
-            sock.soTimeout = 30000
-            val rawIn = BufferedInputStream(sock.getInputStream())
-            val out = BufferedOutputStream(sock.getOutputStream())
+        try {
+            socket.use { sock ->
+                sock.soTimeout = 60000
+                val rawIn = BufferedInputStream(sock.getInputStream())
+                val out = BufferedOutputStream(sock.getOutputStream())
 
-            val requestLine = readAsciiLine(rawIn) ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val rawTarget = parts[1]
+                while (running.get() && !sock.isClosed) {
+                    val requestLine = try {
+                        readAsciiLine(rawIn)
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    } catch (_: Exception) {
+                        break
+                    } ?: break
 
-            val headers = LinkedHashMap<String, String>()
-            while (true) {
-                val line = readAsciiLine(rawIn) ?: return
-                if (line.isEmpty()) break
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    val key = line.substring(0, colon).trim().lowercase()
-                    val valStr = line.substring(colon + 1).trim()
-                    headers[key] = valStr
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) break
+                    val method = parts[0].uppercase()
+                    val rawTarget = parts[1]
+
+                    val headers = LinkedHashMap<String, String>()
+                    var headerReadOk = true
+                    while (true) {
+                        val line = try {
+                            readAsciiLine(rawIn)
+                        } catch (_: Exception) {
+                            headerReadOk = false
+                            null
+                        } ?: run {
+                            headerReadOk = false
+                            break
+                        }
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val key = line.substring(0, colon).trim().lowercase()
+                            val valStr = line.substring(colon + 1).trim()
+                            headers[key] = valStr
+                        }
+                    }
+                    if (!headerReadOk) break
+
+                    val pathOnly = rawTarget.substringBefore('?')
+                    val decodedPath = runCatching { URLDecoder.decode(pathOnly, "UTF-8") }.getOrDefault(pathOnly)
+
+                    val upgradeHeader = headers["upgrade"]?.lowercase() ?: ""
+                    if (method == "GET" && upgradeHeader.contains("websocket")) {
+                        handleWebSocket(sock, rawIn, out, headers)
+                        break
+                    }
+
+                    when {
+                        method == "GET" && (decodedPath == "/" || decodedPath == "/index.html") -> {
+                            val htmlBytes = webHtmlProvider().toByteArray(Charsets.UTF_8)
+                            writeHttpResponse(out, 200, "OK", "text/html; charset=utf-8", htmlBytes.size.toLong(), false)
+                            out.write(htmlBytes)
+                            out.flush()
+                            break
+                        }
+
+                        method == "POST" && decodedPath == "/api/upload" -> {
+                            handleWebFileUpload(rawIn, headers, out)
+                            break
+                        }
+
+                        method == "GET" && decodedPath.startsWith("/api/file/") -> {
+                            val fileId = decodedPath.removePrefix("/api/file/").trim()
+                            handleFileDownload(fileId, headers, out, methodOnlyHead = false)
+                            break
+                        }
+
+                        method == "HEAD" && decodedPath.startsWith("/api/file/") -> {
+                            val fileId = decodedPath.removePrefix("/api/file/").trim()
+                            handleFileDownload(fileId, headers, out, methodOnlyHead = true)
+                            break
+                        }
+
+                        else -> {
+                            val body = "Not Found".toByteArray(Charsets.UTF_8)
+                            writeHttpResponse(out, 404, "Not Found", "text/plain; charset=utf-8", body.size.toLong(), false)
+                            out.write(body)
+                            out.flush()
+                            break
+                        }
+                    }
                 }
             }
-
-            val pathOnly = rawTarget.substringBefore('?')
-            val decodedPath = runCatching { URLDecoder.decode(pathOnly, "UTF-8") }.getOrDefault(pathOnly)
-
-            val upgradeHeader = headers["upgrade"]?.lowercase() ?: ""
-            if (method == "GET" && upgradeHeader.contains("websocket")) {
-                handleWebSocket(sock, rawIn, out, headers)
-                return
-            }
-
-            when {
-                method == "GET" && (decodedPath == "/" || decodedPath == "/index.html") -> {
-                    val htmlBytes = webHtmlProvider().toByteArray(Charsets.UTF_8)
-                    writeHttpResponse(out, 200, "OK", "text/html; charset=utf-8", htmlBytes.size.toLong(), false)
-                    out.write(htmlBytes)
-                    out.flush()
-                }
-
-                method == "POST" && decodedPath == "/api/upload" -> {
-                    handleWebFileUpload(rawIn, headers, out)
-                }
-
-                method == "GET" && decodedPath.startsWith("/api/file/") -> {
-                    val fileId = decodedPath.removePrefix("/api/file/").trim()
-                    handleFileDownload(fileId, headers, out, methodOnlyHead = false)
-                }
-
-                method == "HEAD" && decodedPath.startsWith("/api/file/") -> {
-                    val fileId = decodedPath.removePrefix("/api/file/").trim()
-                    handleFileDownload(fileId, headers, out, methodOnlyHead = true)
-                }
-
-                else -> {
-                    val body = "Not Found".toByteArray(Charsets.UTF_8)
-                    writeHttpResponse(out, 404, "Not Found", "text/plain; charset=utf-8", body.size.toLong(), false)
-                    out.write(body)
-                    out.flush()
-                }
-            }
+        } catch (_: Exception) {
+            // 忽略单条客户端连接异常，防止线程/进程崩溃
         }
     }
 
@@ -338,7 +383,8 @@ class LocalChatServer(
         headers: Map<String, String>,
         out: OutputStream
     ) {
-        val devId = headers["x-device-id"]?.trim().orEmpty()
+        val rawDevId = headers["x-device-id"]?.trim().orEmpty()
+        val devId = runCatching { URLDecoder.decode(rawDevId, "UTF-8") }.getOrDefault(rawDevId).trim()
         val dev = if (devId.isNotEmpty()) store.getDevice(devId) else null
         if (dev == null || dev.status != AuthStatus.APPROVED) {
             val err = JSONObject().put("ok", false).put("error", "unauthorized").toString().toByteArray(Charsets.UTF_8)
@@ -361,7 +407,10 @@ class LocalChatServer(
         val encodedName = headers["x-file-name"] ?: ""
         val decodedName = runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName).trim()
         val finalName = decodedName.ifEmpty { "网页文件" }
-        val mime = headers["x-file-mime"]?.trim().orEmpty().ifEmpty {
+
+        val rawMime = headers["x-file-mime"]?.trim().orEmpty()
+        val decodedMime = runCatching { URLDecoder.decode(rawMime, "UTF-8") }.getOrDefault(rawMime).trim()
+        val mime = decodedMime.ifEmpty {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(finalName.substringAfterLast('.', "").lowercase())
                 ?: "application/octet-stream"
         }
@@ -496,9 +545,9 @@ class LocalChatServer(
         }
 
         if (isPartial) {
-            writeHttpResponse(out, 206, "Partial Content", shortcut.mimeType, contentLength, true, extraHeaders)
+            writeHttpResponse(out, 206, "Partial Content", shortcut.mimeType, contentLength, false, extraHeaders)
         } else {
-            writeHttpResponse(out, 200, "OK", shortcut.mimeType, contentLength, true, extraHeaders)
+            writeHttpResponse(out, 200, "OK", shortcut.mimeType, contentLength, false, extraHeaders)
         }
 
         if (methodOnlyHead) {
@@ -585,7 +634,14 @@ class LocalChatServer(
 
         try {
             while (running.get() && !socket.isClosed) {
-                val frame = readWsFrame(rawIn) ?: break
+                val frame = try {
+                    readWsFrame(rawIn)
+                } catch (_: SocketTimeoutException) {
+                    continue
+                } catch (_: Exception) {
+                    break
+                } ?: break
+
                 when (frame.opcode) {
                     0x8 -> break
                     0x9 -> {
@@ -866,6 +922,6 @@ class LocalChatServer(
     }
 
     private fun notifyUi() {
-        mainHandler.post { listener.onStateChanged() }
+        mainHandler.post { runCatching { listener.onStateChanged() } }
     }
 }

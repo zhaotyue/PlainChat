@@ -32,11 +32,11 @@ object WebChatPage {
   .msg-row.web { align-self: flex-start; align-items: flex-start; }
   .msg-meta { font-size: 11px; color: #6b7280; margin-bottom: 3px; }
   .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; overflow-wrap: anywhere; cursor: pointer; }
-  .msg-row.server .bubble { background: #2563eb; color: #ffffff; border-bottom-right-radius: 3px; }
-  .msg-row.web .bubble { background: #ffffff; color: #1f2328; border: 1px solid #e5e7eb; border-bottom-left-radius: 3px; }
+  .msg-row.server .bubble { border-bottom-right-radius: 3px; }
+  .msg-row.web .bubble { border-bottom-left-radius: 3px; }
   .recalled { font-style: italic; opacity: 0.72; font-size: 13px; }
   .file-card { font-size: 12px; font-weight: 600; max-width: 160px; white-space: normal; word-break: break-all; }
-  .preview-box { margin-top: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,0.05); font-size: 12px; width: 160px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+  .preview-box { margin-top: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,0.06); font-size: 12px; width: 160px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
   .preview-box.img-crop-box { width: 160px; height: 160px; padding: 0; overflow: hidden; border-radius: 8px; background: rgba(0,0,0,0.08); }
   .preview-box.img-crop-box img { width: 160px; height: 160px; object-fit: cover; object-position: top center; border-radius: 8px; display: block; }
   .input-bar { background: #fff; border-top: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
@@ -94,6 +94,39 @@ object WebChatPage {
 (function() {
   const DEVICE_ID_KEY = "plainchat_web_device_id_v1";
   const DEVICE_NAME_KEY = "plainchat_web_device_name_v1";
+
+  const WEB_PALETTE = [
+    { bg: "#e0f2fe", fg: "#0c4a6e", border: "#bae6fd" },
+    { bg: "#dcfce7", fg: "#14532d", border: "#bbf7d0" },
+    { bg: "#fef3c7", fg: "#78350f", border: "#fde68a" },
+    { bg: "#ede9fe", fg: "#4c1d95", border: "#ddd6fe" },
+    { bg: "#fce7f3", fg: "#831843", border: "#fbcfe8" },
+    { bg: "#ccfbf1", fg: "#134e4a", border: "#99f6e4" },
+    { bg: "#ffedd5", fg: "#7c2d12", border: "#fed7aa" },
+    { bg: "#e0e7ff", fg: "#312e81", border: "#c7d2fe" }
+  ];
+
+  function hashKey(str) {
+    const s = String(str || "");
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function getBubbleTheme(m) {
+    if (m && m.kind === "RECALLED") {
+      return { bg: "#e5e7eb", fg: "#6b7280", border: "#d1d5db" };
+    }
+    if (m && m.senderSide === "SERVER") {
+      return { bg: "#2563eb", fg: "#ffffff", border: "#1d4ed8" };
+    }
+    const key = (m && (m.peerDeviceId || m.peerDeviceName)) || "web_default";
+    const idx = hashKey(key) % WEB_PALETTE.length;
+    return WEB_PALETTE[idx];
+  }
 
   let deviceId = localStorage.getItem(DEVICE_ID_KEY);
   if (!deviceId) {
@@ -465,6 +498,8 @@ object WebChatPage {
 
     messages.forEach(function(m) {
       const side = (m.senderSide === "SERVER") ? "server" : "web";
+      const theme = getBubbleTheme(m);
+
       const row = document.createElement("div");
       row.className = "msg-row " + side;
 
@@ -475,6 +510,9 @@ object WebChatPage {
 
       const bubble = document.createElement("div");
       bubble.className = "bubble";
+      bubble.style.backgroundColor = theme.bg;
+      bubble.style.color = theme.fg;
+      bubble.style.border = "1px solid " + theme.border;
 
       if (m.kind === "RECALLED") {
         const sp = document.createElement("span");

@@ -26,11 +26,15 @@ object WebChatPage {
   .device-bar { background: #ffffff; border-bottom: 1px solid #e5e7eb; padding: 8px 14px; display: flex; align-items: center; gap: 8px; font-size: 13px; }
   .device-bar input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
   .device-bar button { padding: 6px 10px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; }
+  .filter-strip { background: #f8fafc; border-bottom: 1px solid #e5e7eb; padding: 7px 14px; display: flex; align-items: center; gap: 8px; overflow-x: auto; min-height: 40px; }
+  .filter-hint { font-size: 11px; color: #6b7280; white-space: nowrap; }
+  .dev-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; user-select: none; transition: opacity 0.15s ease; }
+  .dev-chip.hidden-dev { opacity: 0.58; text-decoration: line-through; }
   .chat-list { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .msg-row { display: flex; flex-direction: column; max-width: 82%; }
   .msg-row.server { align-self: flex-end; align-items: flex-end; }
   .msg-row.web { align-self: flex-start; align-items: flex-start; }
-  .msg-meta { font-size: 11px; color: #6b7280; margin-bottom: 3px; }
+  .msg-meta { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; margin-bottom: 4px; cursor: pointer; user-select: none; }
   .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; overflow-wrap: anywhere; cursor: pointer; }
   .msg-row.server .bubble { border-bottom-right-radius: 3px; }
   .msg-row.web .bubble { border-bottom-left-radius: 3px; }
@@ -60,6 +64,7 @@ object WebChatPage {
     <input id="deviceNameInput" type="text" maxlength="32" placeholder="输入本机设备名称" />
     <button id="saveNameBtn" type="button">更新</button>
   </div>
+  <div id="filterStrip" class="filter-strip"></div>
   <div id="chatList" class="chat-list"></div>
 
   <div class="input-bar">
@@ -116,16 +121,30 @@ object WebChatPage {
     return h >>> 0;
   }
 
+  function getThemeBySender(senderSide, peerDeviceId, peerDeviceName) {
+    if (senderSide === "SERVER") {
+      return { bg: "#2563eb", fg: "#ffffff", border: "#1d4ed8" };
+    }
+    const key = peerDeviceId || peerDeviceName || "web_default";
+    const idx = hashKey(key) % WEB_PALETTE.length;
+    return WEB_PALETTE[idx];
+  }
+
   function getBubbleTheme(m) {
     if (m && m.kind === "RECALLED") {
       return { bg: "#e5e7eb", fg: "#6b7280", border: "#d1d5db" };
     }
-    if (m && m.senderSide === "SERVER") {
-      return { bg: "#2563eb", fg: "#ffffff", border: "#1d4ed8" };
-    }
-    const key = (m && (m.peerDeviceId || m.peerDeviceName)) || "web_default";
-    const idx = hashKey(key) % WEB_PALETTE.length;
-    return WEB_PALETTE[idx];
+    return getThemeBySender(
+      m && m.senderSide,
+      m && m.peerDeviceId,
+      m && m.peerDeviceName
+    );
+  }
+
+  function getMsgDeviceKey(m) {
+    if (!m) return "web_default";
+    if (m.senderSide === "SERVER") return "SERVER";
+    return m.peerDeviceId || m.peerDeviceName || "web_default";
   }
 
   let deviceId = localStorage.getItem(DEVICE_ID_KEY);
@@ -141,6 +160,8 @@ object WebChatPage {
 
   let authStatus = "PENDING";
   let messages = [];
+  let serverDevices = [];
+  const hiddenDeviceKeys = new Set();
   let ws = null;
   let reconnectTimer = null;
   let reconnectDelay = 1000;
@@ -148,6 +169,7 @@ object WebChatPage {
   let toastTimer = null;
 
   const connBadge = document.getElementById("connBadge");
+  const filterStrip = document.getElementById("filterStrip");
   const chatList = document.getElementById("chatList");
   const msgInput = document.getElementById("msgInput");
   const fileInput = document.getElementById("fileInput");
@@ -164,6 +186,120 @@ object WebChatPage {
     toastTimer = setTimeout(function() {
       copyToast.style.display = "none";
     }, 1600);
+  }
+
+  function toggleDeviceHidden(devKey, labelText) {
+    if (!devKey) return;
+    if (hiddenDeviceKeys.has(devKey)) {
+      hiddenDeviceKeys.delete(devKey);
+      showToast("已恢复显示「" + labelText + "」的消息");
+    } else {
+      hiddenDeviceKeys.add(devKey);
+      showToast("已隐藏「" + labelText + "」的消息");
+    }
+    renderFilterStrip();
+    renderMessages();
+  }
+
+  function buildDeviceEntries() {
+    const map = new Map();
+    map.set("SERVER", {
+      key: "SERVER",
+      label: "手机服务端",
+      senderSide: "SERVER",
+      peerDeviceId: "",
+      peerDeviceName: "手机服务端",
+      online: true
+    });
+
+    if (Array.isArray(serverDevices)) {
+      serverDevices.forEach(function(d) {
+        if (!d) return;
+        const k = d.deviceId || d.deviceName;
+        if (!k) return;
+        map.set(k, {
+          key: k,
+          label: d.deviceName || k,
+          senderSide: "WEB",
+          peerDeviceId: d.deviceId || "",
+          peerDeviceName: d.deviceName || k,
+          online: !!d.online
+        });
+      });
+    }
+
+    if (deviceId) {
+      if (!map.has(deviceId)) {
+        map.set(deviceId, {
+          key: deviceId,
+          label: deviceName || deviceId,
+          senderSide: "WEB",
+          peerDeviceId: deviceId,
+          peerDeviceName: deviceName || deviceId,
+          online: true
+        });
+      } else {
+        const cur = map.get(deviceId);
+        cur.label = deviceName || cur.label;
+        cur.peerDeviceName = deviceName || cur.peerDeviceName;
+      }
+    }
+
+    messages.forEach(function(m) {
+      if (!m || m.senderSide === "SERVER") return;
+      const k = m.peerDeviceId || m.peerDeviceName;
+      if (!k) return;
+      if (!map.has(k)) {
+        map.set(k, {
+          key: k,
+          label: m.peerDeviceName || k,
+          senderSide: "WEB",
+          peerDeviceId: m.peerDeviceId || "",
+          peerDeviceName: m.peerDeviceName || k,
+          online: false
+        });
+      } else if (m.peerDeviceName) {
+        map.get(k).label = m.peerDeviceName;
+        map.get(k).peerDeviceName = m.peerDeviceName;
+      }
+    });
+
+    return Array.from(map.values());
+  }
+
+  function renderFilterStrip() {
+    filterStrip.innerHTML = "";
+    const entries = buildDeviceEntries();
+    if (entries.length === 0) return;
+
+    const hint = document.createElement("span");
+    hint.className = "filter-hint";
+    hint.textContent = "点设备名显隐:";
+    filterStrip.appendChild(hint);
+
+    entries.forEach(function(entry) {
+      const isHidden = hiddenDeviceKeys.has(entry.key);
+      const theme = getThemeBySender(entry.senderSide, entry.peerDeviceId, entry.peerDeviceName);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "dev-chip" + (isHidden ? " hidden-dev" : "");
+      chip.style.backgroundColor = theme.bg;
+      chip.style.color = theme.fg;
+      chip.style.border = "1px solid " + theme.border;
+
+      const icon = document.createElement("span");
+      icon.textContent = isHidden ? "🙈" : "👁";
+
+      const txt = document.createElement("span");
+      txt.textContent = isHidden ? (entry.label + " [已隐藏]") : entry.label;
+
+      chip.appendChild(icon);
+      chip.appendChild(txt);
+      chip.addEventListener("click", function() {
+        toggleDeviceHidden(entry.key, entry.label);
+      });
+      filterStrip.appendChild(chip);
+    });
   }
 
   function fallbackCopyText(text) {
@@ -313,6 +449,10 @@ object WebChatPage {
       try { data = JSON.parse(ev.data); } catch (e) { return; }
       if (!data || !data.type) return;
 
+      if (Array.isArray(data.devices)) {
+        serverDevices = data.devices;
+      }
+
       if (data.type === "auth_state") {
         authStatus = data.status || "PENDING";
         if (data.deviceName) {
@@ -323,6 +463,7 @@ object WebChatPage {
         if (authStatus === "PENDING") setStatus("等待手机授权", "status-warn");
         else if (authStatus === "REVOKED") setStatus("授权已撤销，请重新配对", "status-warn");
         else if (authStatus === "APPROVED") setStatus("已授权连接", "status-ok");
+        renderFilterStrip();
         renderMessages();
       } else if (data.type === "device_renamed") {
         if (data.deviceName) {
@@ -330,6 +471,7 @@ object WebChatPage {
           localStorage.setItem(DEVICE_NAME_KEY, deviceName);
           nameInput.value = deviceName;
         }
+        renderFilterStrip();
         renderMessages();
       } else if (data.type === "snapshot") {
         authStatus = "APPROVED";
@@ -340,12 +482,14 @@ object WebChatPage {
         }
         messages = Array.isArray(data.messages) ? data.messages : [];
         setStatus("已授权连接", "status-ok");
+        renderFilterStrip();
         renderMessages();
       } else if (data.type === "message") {
         if (data.message && !data.message.deleted) {
           const idx = messages.findIndex(m => m.msgId === data.message.msgId);
           if (idx >= 0) messages[idx] = data.message;
           else messages.push(data.message);
+          renderFilterStrip();
           renderMessages();
         }
       } else if (data.type === "recalled") {
@@ -496,23 +640,45 @@ object WebChatPage {
       return;
     }
 
-    messages.forEach(function(m) {
+    const visibleMessages = messages.filter(function(m) {
+      return !hiddenDeviceKeys.has(getMsgDeviceKey(m));
+    });
+
+    if (visibleMessages.length === 0 && messages.length > 0) {
+      const tip = document.createElement("div");
+      tip.style.cssText = "text-align:center;color:#6b7280;margin-top:24px;font-size:13px;";
+      tip.textContent = "当前所有设备消息均已隐藏，点击上方设备名可恢复显示。";
+      chatList.appendChild(tip);
+      return;
+    }
+
+    visibleMessages.forEach(function(m) {
       const side = (m.senderSide === "SERVER") ? "server" : "web";
-      const theme = getBubbleTheme(m);
+      const devKey = getMsgDeviceKey(m);
+      const senderLabelText = (side === "server") ? "手机服务端" : (m.peerDeviceName || "网页设备");
+      const senderTheme = getThemeBySender(m.senderSide, m.peerDeviceId, m.peerDeviceName);
+      const bubbleTheme = getBubbleTheme(m);
 
       const row = document.createElement("div");
       row.className = "msg-row " + side;
 
       const meta = document.createElement("div");
       meta.className = "msg-meta";
-      meta.textContent = (side === "server") ? "手机服务端" : (m.peerDeviceName || "网页设备");
+      meta.style.backgroundColor = senderTheme.bg;
+      meta.style.color = senderTheme.fg;
+      meta.style.border = "1px solid " + senderTheme.border;
+      meta.textContent = "👁 " + senderLabelText;
+      meta.addEventListener("click", function(e) {
+        e.stopPropagation();
+        toggleDeviceHidden(devKey, senderLabelText);
+      });
       row.appendChild(meta);
 
       const bubble = document.createElement("div");
       bubble.className = "bubble";
-      bubble.style.backgroundColor = theme.bg;
-      bubble.style.color = theme.fg;
-      bubble.style.border = "1px solid " + theme.border;
+      bubble.style.backgroundColor = bubbleTheme.bg;
+      bubble.style.color = bubbleTheme.fg;
+      bubble.style.border = "1px solid " + bubbleTheme.border;
 
       if (m.kind === "RECALLED") {
         const sp = document.createElement("span");
@@ -582,6 +748,7 @@ object WebChatPage {
     if (!val) return;
     deviceName = val;
     localStorage.setItem(DEVICE_NAME_KEY, deviceName);
+    renderFilterStrip();
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "hello", deviceId: deviceId, deviceName: deviceName }));
     }
@@ -687,6 +854,7 @@ object WebChatPage {
     actionModal.style.display = "none";
   });
 
+  renderFilterStrip();
   connectWs();
 })();
 </script>

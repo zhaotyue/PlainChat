@@ -2,6 +2,9 @@ package com.example.slimapp
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -108,6 +111,16 @@ class MainActivity : Activity(), ChatServerListener {
         server.start()
         refreshLanAddressBanner()
         renderAll()
+    }
+
+    private fun copyTextToClipboard(text: String) {
+        if (text.isEmpty()) return
+        val ok = runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching false
+            cm.setPrimaryClip(ClipData.newPlainText("PlainChat", text))
+            true
+        }.getOrDefault(false)
+        Toast.makeText(this, if (ok) "已复制" else "复制失败", Toast.LENGTH_SHORT).show()
     }
 
     private fun runIo(block: () -> Unit) {
@@ -394,6 +407,11 @@ class MainActivity : Activity(), ChatServerListener {
                     gravity = alignGravity(isServer)
                 }
                 minimumWidth = 80
+                setOnClickListener {
+                    if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
+                        copyTextToClipboard(msg.text)
+                    }
+                }
                 setOnLongClickListener {
                     showMessageActionsDialog(msg)
                     true
@@ -531,6 +549,9 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun showMessageActionsDialog(msg: ChatMessage) {
         val options = ArrayList<String>()
+        if (msg.kind == MessageKind.TEXT && msg.text.isNotEmpty()) {
+            options.add("复制文本")
+        }
         if (msg.kind == MessageKind.FILE && msg.fileShortcut != null) {
             options.add("导出/下载文件")
         }
@@ -543,6 +564,7 @@ class MainActivity : Activity(), ChatServerListener {
             .setTitle("消息操作")
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
+                    "复制文本" -> copyTextToClipboard(msg.text)
                     "导出/下载文件" -> {
                         val sc = msg.fileShortcut ?: return@setItems
                         pendingExportShortcut = sc

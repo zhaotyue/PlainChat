@@ -59,6 +59,8 @@ class MainActivity : Activity(), ChatServerListener {
     private lateinit var chatContainer: LinearLayout
     private lateinit var etMessage: EditText
 
+    private val hiddenDeviceKeys = LinkedHashSet<String>()
+
     private val pickFileRequestCode = 1001
     private val saveFileRequestCode = 1002
     private var pendingExportShortcut: FileShortcut? = null
@@ -117,16 +119,43 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun getThemeBySender(senderSide: SenderSide, peerDeviceId: String, peerDeviceName: String): BubbleTheme {
+        if (senderSide == SenderSide.SERVER) {
+            return BubbleTheme(Color.parseColor("#2563EB"), Color.WHITE)
+        }
+        val key = peerDeviceId.ifBlank { peerDeviceName }.ifBlank { "web_default" }
+        val idx = abs(key.hashCode()) % webPalette.size
+        return webPalette[idx]
+    }
+
     private fun getBubbleTheme(msg: ChatMessage): BubbleTheme {
         if (msg.kind == MessageKind.RECALLED) {
             return BubbleTheme(Color.parseColor("#E5E7EB"), Color.parseColor("#6B7280"))
         }
-        if (msg.senderSide == SenderSide.SERVER) {
-            return BubbleTheme(Color.parseColor("#2563EB"), Color.WHITE)
+        return getThemeBySender(msg.senderSide, msg.peerDeviceId, msg.peerDeviceName)
+    }
+
+    private fun getMsgDeviceKey(msg: ChatMessage): String {
+        if (msg.senderSide == SenderSide.SERVER) return "SERVER"
+        return msg.peerDeviceId.ifBlank { msg.peerDeviceName }.ifBlank { "web_default" }
+    }
+
+    private fun toggleDeviceHidden(devKey: String, labelText: String) {
+        if (devKey.isBlank()) return
+        val nowHidden = if (hiddenDeviceKeys.contains(devKey)) {
+            hiddenDeviceKeys.remove(devKey)
+            false
+        } else {
+            hiddenDeviceKeys.add(devKey)
+            true
         }
-        val key = msg.peerDeviceId.ifBlank { msg.peerDeviceName }.ifBlank { "web_default" }
-        val idx = abs(key.hashCode()) % webPalette.size
-        return webPalette[idx]
+        Toast.makeText(
+            this,
+            if (nowHidden) "已隐藏「$labelText」的消息" else "已恢复显示「$labelText」的消息",
+            Toast.LENGTH_SHORT
+        ).show()
+        renderDevices()
+        renderMessages()
     }
 
     private fun formatCompactFileLabel(sc: FileShortcut?): String {
@@ -542,9 +571,36 @@ class MainActivity : Activity(), ChatServerListener {
     private fun renderDevices() {
         deviceStrip.removeAllViews()
         val list = store.listDevices()
+
+        val serverHidden = hiddenDeviceKeys.contains("SERVER")
+        val serverTheme = getThemeBySender(SenderSide.SERVER, "", "手机服务端")
+        val serverChip = TextView(this).apply {
+            val eye = if (serverHidden) "🙈" else "👁"
+            val hiddenTag = if (serverHidden) " [已隐藏]" else ""
+            text = "$eye 手机服务端$hiddenTag"
+            textSize = 12f
+            alpha = if (serverHidden) 0.58f else 1.0f
+            setTextColor(serverTheme.textColor)
+            background = GradientDrawable().apply {
+                cornerRadius = 24f
+                setColor(serverTheme.bgColor)
+            }
+            setPadding(24, 12, 24, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 14
+            }
+            setOnClickListener {
+                toggleDeviceHidden("SERVER", "手机服务端")
+            }
+        }
+        deviceStrip.addView(serverChip)
+
         if (list.isEmpty()) {
             val emptyTv = TextView(this).apply {
-                text = "暂无网页设备接入（长按设备名可重命名/授权/移除）"
+                text = "暂无网页设备接入（点设备名显隐，长按设备名可管理）"
                 textSize = 12f
                 setTextColor(Color.parseColor("#6B7280"))
             }
@@ -553,26 +609,37 @@ class MainActivity : Activity(), ChatServerListener {
         }
 
         list.forEach { dev ->
+            val devKey = dev.deviceId.ifBlank { dev.deviceName }
+            val isHidden = hiddenDeviceKeys.contains(devKey)
+            val theme = getThemeBySender(SenderSide.WEB, dev.deviceId, dev.deviceName)
             val chip = TextView(this).apply {
-                val badge = when {
+                val eye = if (isHidden) "🙈" else "👁"
+                val stateTag = when {
+                    isHidden -> "[已隐藏]"
                     dev.status == AuthStatus.REVOKED -> "[已移除]"
                     dev.status == AuthStatus.PENDING -> "[待授权]"
                     dev.online -> "[在线]"
                     else -> "[离线]"
                 }
-                text = "${dev.deviceName} $badge"
+                text = "$eye ${dev.deviceName} $stateTag"
                 textSize = 12f
-                setTextColor(if (dev.status == AuthStatus.APPROVED) Color.parseColor("#111827") else Color.parseColor("#92400E"))
+                alpha = if (isHidden) 0.58f else 1.0f
+                setTextColor(theme.textColor)
                 background = GradientDrawable().apply {
                     cornerRadius = 24f
-                    setColor(if (dev.status == AuthStatus.APPROVED) Color.parseColor("#E5E7EB") else Color.parseColor("#FEF3C7"))
+                    setColor(theme.bgColor)
                 }
                 setPadding(24, 12, 24, 12)
-                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
                     marginEnd = 14
                 }
-                layoutParams = lp
 
+                setOnClickListener {
+                    toggleDeviceHidden(devKey, dev.deviceName)
+                }
                 setOnLongClickListener {
                     showDeviceManageDialog(dev)
                     true
@@ -624,12 +691,30 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun renderMessages() {
         chatContainer.removeAllViews()
-        val msgs = store.getMessages()
+        val allMsgs = store.getMessages()
+        val visibleMsgs = allMsgs.filter { msg ->
+            !hiddenDeviceKeys.contains(getMsgDeviceKey(msg))
+        }
         val alignGravity = { isServer: Boolean -> if (isServer) Gravity.END else Gravity.START }
 
-        msgs.forEach { msg ->
+        if (visibleMsgs.isEmpty() && allMsgs.isNotEmpty()) {
+            val emptyTip = TextView(this).apply {
+                text = "当前所有设备消息均已隐藏，点击顶部设备名可恢复显示"
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#6B7280"))
+                setPadding(0, dp(20), 0, dp(20))
+            }
+            chatContainer.addView(emptyTip)
+            return
+        }
+
+        visibleMsgs.forEach { msg ->
             val isServer = msg.senderSide == SenderSide.SERVER
-            val theme = getBubbleTheme(msg)
+            val devKey = getMsgDeviceKey(msg)
+            val senderText = if (isServer) "手机服务端" else msg.peerDeviceName
+            val senderTheme = getThemeBySender(msg.senderSide, msg.peerDeviceId, msg.peerDeviceName)
+            val bubbleTheme = getBubbleTheme(msg)
 
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -644,11 +729,25 @@ class MainActivity : Activity(), ChatServerListener {
             }
 
             val senderLabel = TextView(this).apply {
-                text = if (isServer) "手机服务端" else msg.peerDeviceName
+                text = "👁 $senderText"
                 textSize = 11f
-                setTextColor(Color.parseColor("#6B7280"))
-                setPadding(6, 0, 6, 4)
-                gravity = alignGravity(isServer)
+                setTextColor(senderTheme.textColor)
+                background = GradientDrawable().apply {
+                    cornerRadius = 18f
+                    setColor(senderTheme.bgColor)
+                }
+                setPadding(14, 4, 14, 4)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = 6
+                    gravity = alignGravity(isServer)
+                }
+                layoutParams = lp
+                setOnClickListener {
+                    toggleDeviceHidden(devKey, senderText)
+                }
             }
             row.addView(senderLabel)
 
@@ -657,7 +756,7 @@ class MainActivity : Activity(), ChatServerListener {
                 gravity = alignGravity(isServer)
                 background = GradientDrawable().apply {
                     cornerRadius = 22f
-                    setColor(theme.bgColor)
+                    setColor(bubbleTheme.bgColor)
                 }
                 setPadding(24, 18, 24, 18)
                 layoutParams = LinearLayout.LayoutParams(
@@ -690,7 +789,7 @@ class MainActivity : Activity(), ChatServerListener {
                 textSize = if (msg.kind == MessageKind.RECALLED) 13f else 14f
                 maxWidth = dp(140)
                 gravity = alignGravity(isServer)
-                setTextColor(theme.textColor)
+                setTextColor(bubbleTheme.textColor)
             }
             bubble.addView(bodyTv)
 

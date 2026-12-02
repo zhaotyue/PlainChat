@@ -31,7 +31,7 @@ object WebChatPage {
   .msg-row.server { align-self: flex-end; align-items: flex-end; }
   .msg-row.web { align-self: flex-start; align-items: flex-start; }
   .msg-meta { font-size: 11px; color: #6b7280; margin-bottom: 3px; }
-  .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; user-select: none; cursor: pointer; }
+  .bubble { padding: 9px 12px; border-radius: 10px; font-size: 14px; line-height: 1.45; word-break: break-word; cursor: pointer; }
   .msg-row.server .bubble { background: #2563eb; color: #ffffff; border-bottom-right-radius: 3px; }
   .msg-row.web .bubble { background: #ffffff; color: #1f2328; border: 1px solid #e5e7eb; border-bottom-left-radius: 3px; }
   .recalled { font-style: italic; opacity: 0.72; font-size: 13px; }
@@ -46,11 +46,11 @@ object WebChatPage {
   button.btn-primary { padding: 8px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
   button.btn-pick { padding: 7px 12px; border: none; border-radius: 8px; background: #0f766e; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
   button.btn-send-file { padding: 7px 14px; border: none; border-radius: 8px; background: #0369a1; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
-  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
+  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 60; }
   .modal-card { background: #fff; border-radius: 10px; width: 100%; max-width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .modal-card button { padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 7px; background: #f9fafb; font-size: 14px; text-align: left; cursor: pointer; }
   .modal-card button.danger { color: #b91c1c; }
-  .copy-toast { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); background: rgba(17, 24, 39, 0.9); color: #fff; padding: 7px 16px; border-radius: 18px; font-size: 13px; display: none; z-index: 50; pointer-events: none; }
+  .copy-toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: rgba(17, 24, 39, 0.92); color: #fff; padding: 8px 18px; border-radius: 20px; font-size: 13px; font-weight: 600; display: none; z-index: 9999; pointer-events: none; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
 </style>
 </head>
 <body>
@@ -83,6 +83,7 @@ object WebChatPage {
   <div id="actionModal" class="modal-mask">
     <div class="modal-card">
       <div id="modalTitle" style="font-weight:600;font-size:14px;">消息操作</div>
+      <button id="actCopy" type="button">复制文本</button>
       <button id="actPreview" type="button" style="display:none;">预览内容</button>
       <button id="actDownload" type="button" style="display:none;">下载文件（支持断点续传）</button>
       <button id="actRecall" type="button">撤回</button>
@@ -130,7 +131,7 @@ object WebChatPage {
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(function() {
       copyToast.style.display = "none";
-    }, 1500);
+    }, 1600);
   }
 
   function fallbackCopyText(text) {
@@ -139,9 +140,13 @@ object WebChatPage {
       ta.value = text;
       ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
-      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      ta.style.left = "0";
+      ta.style.opacity = "0";
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch (e) {}
       const ok = document.execCommand("copy");
       ta.remove();
       return !!ok;
@@ -151,16 +156,29 @@ object WebChatPage {
   }
 
   function copyText(text) {
-    if (!text) return;
+    const val = (text == null) ? "" : String(text);
+    if (!val) {
+      showToast("没有可复制的内容");
+      return;
+    }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      navigator.clipboard.writeText(text).then(function() {
+      navigator.clipboard.writeText(val).then(function() {
         showToast("已复制");
       }).catch(function() {
-        showToast(fallbackCopyText(text) ? "已复制" : "复制失败");
+        showToast(fallbackCopyText(val) ? "已复制" : "复制失败");
       });
     } else {
-      showToast(fallbackCopyText(text) ? "已复制" : "复制失败");
+      showToast(fallbackCopyText(val) ? "已复制" : "复制失败");
     }
+  }
+
+  function getMsgCopyValue(m) {
+    if (!m) return "";
+    if (m.kind === "RECALLED") return m.text || "已撤回";
+    if (m.kind === "FILE" && m.fileShortcut) {
+      return m.fileShortcut.displayName || m.text || "";
+    }
+    return m.text || "";
   }
 
   function setStatus(text, cls) {
@@ -426,32 +444,31 @@ object WebChatPage {
       }
 
       let pressTimer = null;
-      let longPressed = false;
       const openMenu = function(e) {
-        e.preventDefault();
-        longPressed = true;
+        if (e) e.preventDefault();
         activeMsg = m;
         document.getElementById("modalTitle").textContent = "操作消息";
         const hasFile = (m.kind === "FILE" && m.fileShortcut);
+        document.getElementById("actCopy").style.display = (m.kind !== "RECALLED") ? "block" : "none";
         document.getElementById("actPreview").style.display = hasFile ? "block" : "none";
         document.getElementById("actDownload").style.display = hasFile ? "block" : "none";
         actionModal.style.display = "flex";
       };
 
-      bubble.addEventListener("click", function() {
-        if (longPressed) {
-          longPressed = false;
-          return;
-        }
-        if (m.kind === "TEXT" && m.text) {
-          copyText(m.text);
+      bubble.addEventListener("click", function(e) {
+        const target = e.target;
+        if (target && (target.tagName === "IMG" || target.tagName === "IFRAME")) return;
+        if (m.kind !== "RECALLED") {
+          copyText(getMsgCopyValue(m));
         }
       });
 
       bubble.addEventListener("contextmenu", openMenu);
       bubble.addEventListener("touchstart", function(e) {
-        longPressed = false;
-        pressTimer = setTimeout(() => openMenu(e), 550);
+        pressTimer = setTimeout(() => openMenu(e), 600);
+      });
+      bubble.addEventListener("touchmove", function() {
+        if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
       });
       bubble.addEventListener("touchend", function() {
         if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
@@ -509,6 +526,13 @@ object WebChatPage {
   document.getElementById("sendBtn").addEventListener("click", sendCurrentText);
   msgInput.addEventListener("keydown", function(e) {
     if (e.key === "Enter") sendCurrentText();
+  });
+
+  document.getElementById("actCopy").addEventListener("click", function() {
+    if (activeMsg) {
+      copyText(getMsgCopyValue(activeMsg));
+    }
+    actionModal.style.display = "none";
   });
 
   document.getElementById("actClose").addEventListener("click", function() {

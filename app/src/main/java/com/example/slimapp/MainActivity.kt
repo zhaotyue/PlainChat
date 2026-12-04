@@ -65,6 +65,7 @@ class MainActivity : Activity(), ChatServerListener {
     private lateinit var etMessage: EditText
 
     private val hiddenDeviceKeys = LinkedHashSet<String>()
+    private val dismissedUntilOnlineKeys = LinkedHashSet<String>()
     private val seenTimeMap = LinkedHashMap<String, Long>()
     private val timeFormatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
@@ -170,6 +171,53 @@ class MainActivity : Activity(), ChatServerListener {
         return msg.peerDeviceId.ifBlank { msg.peerDeviceName }.ifBlank { "web_default" }
     }
 
+    private fun getDeviceKeys(dev: WebDevice): Set<String> {
+        val keys = LinkedHashSet<String>()
+        if (dev.deviceId.isNotBlank()) keys.add(dev.deviceId)
+        if (dev.deviceName.isNotBlank()) keys.add(dev.deviceName)
+        if (keys.isEmpty()) keys.add("web_default")
+        return keys
+    }
+
+    private fun syncDismissedDevicesWithOnlineState(devices: List<WebDevice>) {
+        if (dismissedUntilOnlineKeys.isEmpty()) return
+        val onlineKeys = HashSet<String>()
+        devices.forEach { dev ->
+            if (dev.online) {
+                onlineKeys.addAll(getDeviceKeys(dev))
+            }
+        }
+        if (onlineKeys.isNotEmpty()) {
+            dismissedUntilOnlineKeys.removeAll(onlineKeys)
+        }
+    }
+
+    private fun isDeviceDismissed(dev: WebDevice): Boolean {
+        if (dev.online) {
+            dismissedUntilOnlineKeys.removeAll(getDeviceKeys(dev))
+            return false
+        }
+        return getDeviceKeys(dev).any { dismissedUntilOnlineKeys.contains(it) }
+    }
+
+    private fun isMsgDeviceDismissed(msg: ChatMessage): Boolean {
+        if (msg.senderSide == SenderSide.SERVER) return false
+        val key = getMsgDeviceKey(msg)
+        return dismissedUntilOnlineKeys.contains(key)
+    }
+
+    private fun dismissDeviceUntilOnline(dev: WebDevice) {
+        val keys = getDeviceKeys(dev)
+        dismissedUntilOnlineKeys.addAll(keys)
+        hiddenDeviceKeys.removeAll(keys)
+        Toast.makeText(
+            this,
+            "已删除设备「${dev.deviceName}」的界面显示，再次上线前不再显示",
+            Toast.LENGTH_SHORT
+        ).show()
+        renderAll()
+    }
+
     private fun toggleDeviceHidden(devKey: String, labelText: String) {
         if (devKey.isBlank()) return
         val nowHidden = if (hiddenDeviceKeys.contains(devKey)) {
@@ -222,6 +270,7 @@ class MainActivity : Activity(), ChatServerListener {
                     server.clearAllCache()
                     runOnUiThread {
                         seenTimeMap.clear()
+                        dismissedUntilOnlineKeys.clear()
                         Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -717,13 +766,16 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private fun renderAll() {
-        renderDevices()
+        val devices = store.listDevices()
+        syncDismissedDevicesWithOnlineState(devices)
+        renderDevices(devices)
         renderMessages()
     }
 
-    private fun renderDevices() {
+    private fun renderDevices(devices: List<WebDevice> = store.listDevices()) {
+        syncDismissedDevicesWithOnlineState(devices)
         deviceStrip.removeAllViews()
-        val list = store.listDevices()
+        val list = devices.filter { !isDeviceDismissed(it) }
 
         val serverHidden = hiddenDeviceKeys.contains("SERVER")
         val serverTheme = getThemeBySender(SenderSide.SERVER, "", "服务端")
@@ -753,7 +805,7 @@ class MainActivity : Activity(), ChatServerListener {
 
         if (list.isEmpty()) {
             val emptyTv = TextView(this).apply {
-                text = "暂无网页设备接入（点设备名显隐，长按设备名可管理）"
+                text = "暂无网页设备接入（点设备名显隐，长按/右击设备名可管理）"
                 textSize = 12f
                 setTextColor(Color.parseColor("#6B7280"))
             }
@@ -811,6 +863,7 @@ class MainActivity : Activity(), ChatServerListener {
         if (dev.status != AuthStatus.REVOKED) {
             actions.add("删除授权（需重新配对）")
         }
+        actions.add("删除设备")
 
         AlertDialog.Builder(this)
             .setTitle(dev.deviceName)
@@ -819,6 +872,7 @@ class MainActivity : Activity(), ChatServerListener {
                     "授权接入" -> runIo { server.approveDevice(dev.deviceId) }
                     "重命名设备" -> showRenameDeviceDialog(dev)
                     "删除授权（需重新配对）" -> runIo { server.revokeDevice(dev.deviceId) }
+                    "删除设备" -> dismissDeviceUntilOnline(dev)
                 }
             }
             .show()
@@ -844,7 +898,9 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun renderMessages() {
         chatContainer.removeAllViews()
-        val allMsgs = store.getMessages()
+        val allMsgs = store.getMessages().filter { msg ->
+            !isMsgDeviceDismissed(msg)
+        }
         val visibleMsgs = allMsgs.filter { msg ->
             !hiddenDeviceKeys.contains(getMsgDeviceKey(msg))
         }

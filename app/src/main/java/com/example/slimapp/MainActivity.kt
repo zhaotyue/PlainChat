@@ -55,8 +55,8 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private lateinit var store: ChatStore
+    private lateinit var deletedDeviceStore: DeletedDeviceStore
     private lateinit var server: LocalChatServer
-
     private lateinit var topBar: LinearLayout
     private lateinit var tvLanInfo: TextView
     private lateinit var deviceStrip: LinearLayout
@@ -65,10 +65,10 @@ class MainActivity : Activity(), ChatServerListener {
     private lateinit var etMessage: EditText
 
     private val hiddenDeviceKeys = LinkedHashSet<String>()
-    private val dismissedUntilOnlineKeys = LinkedHashSet<String>()
+    private val permanentlyDeletedDeviceKeys = LinkedHashSet<String>()
     private val seenTimeMap = LinkedHashMap<String, Long>()
-    private val timeFormatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
+    private val timeFormatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
     private val pickFileRequestCode = 1001
     private val saveFileRequestCode = 1002
     private var pendingExportShortcut: FileShortcut? = null
@@ -78,16 +78,20 @@ class MainActivity : Activity(), ChatServerListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        topBar = findViewById<LinearLayout>(R.id.topBar)
-        tvLanInfo = findViewById<TextView>(R.id.tvLanInfo)
-        deviceStrip = findViewById<LinearLayout>(R.id.deviceStrip)
-        chatScrollView = findViewById<ScrollView>(R.id.chatScrollView)
-        chatContainer = findViewById<LinearLayout>(R.id.chatContainer)
-        etMessage = findViewById<EditText>(R.id.etMessage)
+        topBar = findViewById(R.id.topBar)
+        tvLanInfo = findViewById(R.id.tvLanInfo)
+        deviceStrip = findViewById(R.id.deviceStrip)
+        chatScrollView = findViewById(R.id.chatScrollView)
+        chatContainer = findViewById(R.id.chatContainer)
+        etMessage = findViewById(R.id.etMessage)
 
         applyTopStatusBarInset(topBar)
 
         store = ChatStore(this)
+        deletedDeviceStore = DeletedDeviceStore(this)
+        permanentlyDeletedDeviceKeys.clear()
+        permanentlyDeletedDeviceKeys.addAll(deletedDeviceStore.loadDeletedKeys())
+
         val appTitle = getString(R.string.app_name)
         server = LocalChatServer(
             context = this,
@@ -143,6 +147,7 @@ class MainActivity : Activity(), ChatServerListener {
         }.getOrNull()
 
         val ts = if (rawTs != null && rawTs > 0L) {
+            seenTimeMap.getOrPut(msg.msgId) { System.currentTimeMillis() }
             rawTs
         } else {
             seenTimeMap.getOrPut(msg.msgId) { System.currentTimeMillis() }
@@ -154,7 +159,7 @@ class MainActivity : Activity(), ChatServerListener {
         if (senderSide == SenderSide.SERVER) {
             return BubbleTheme(Color.parseColor("#2563EB"), Color.WHITE)
         }
-        val key = peerDeviceId.ifBlank { peerDeviceName }.ifBlank { "web_default" }
+        val key = peerDeviceId.ifBlank { peerDeviceName.ifBlank { "web_default" } }
         val idx = abs(key.hashCode()) % webPalette.size
         return webPalette[idx]
     }
@@ -168,51 +173,38 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun getMsgDeviceKey(msg: ChatMessage): String {
         if (msg.senderSide == SenderSide.SERVER) return "SERVER"
-        return msg.peerDeviceId.ifBlank { msg.peerDeviceName }.ifBlank { "web_default" }
+        return msg.peerDeviceId.ifBlank { msg.peerDeviceName.ifBlank { "web_default" } }
     }
 
     private fun getDeviceKeys(dev: WebDevice): Set<String> {
         val keys = LinkedHashSet<String>()
-        if (dev.deviceId.isNotBlank()) keys.add(dev.deviceId)
-        if (dev.deviceName.isNotBlank()) keys.add(dev.deviceName)
+        if (dev.deviceId.isNotBlank()) keys.add(dev.deviceId.trim())
+        if (dev.deviceName.isNotBlank()) keys.add(dev.deviceName.trim())
         if (keys.isEmpty()) keys.add("web_default")
         return keys
     }
 
-    private fun syncDismissedDevicesWithOnlineState(devices: List<WebDevice>) {
-        if (dismissedUntilOnlineKeys.isEmpty()) return
-        val onlineKeys = HashSet<String>()
-        devices.forEach { dev ->
-            if (dev.online) {
-                onlineKeys.addAll(getDeviceKeys(dev))
-            }
-        }
-        if (onlineKeys.isNotEmpty()) {
-            dismissedUntilOnlineKeys.removeAll(onlineKeys)
-        }
+    private fun isDevicePermanentlyDeleted(dev: WebDevice): Boolean {
+        return getDeviceKeys(dev).any { permanentlyDeletedDeviceKeys.contains(it) }
     }
 
-    private fun isDeviceDismissed(dev: WebDevice): Boolean {
-        if (dev.online) {
-            dismissedUntilOnlineKeys.removeAll(getDeviceKeys(dev))
-            return false
-        }
-        return getDeviceKeys(dev).any { dismissedUntilOnlineKeys.contains(it) }
-    }
-
-    private fun isMsgDeviceDismissed(msg: ChatMessage): Boolean {
+    private fun isMsgDeviceDeleted(msg: ChatMessage): Boolean {
         if (msg.senderSide == SenderSide.SERVER) return false
-        val key = getMsgDeviceKey(msg)
-        return dismissedUntilOnlineKeys.contains(key)
+        val idKey = msg.peerDeviceId.trim()
+        val nameKey = msg.peerDeviceName.trim()
+        return (idKey.isNotEmpty() && permanentlyDeletedDeviceKeys.contains(idKey)) ||
+            (nameKey.isNotEmpty() && permanentlyDeletedDeviceKeys.contains(nameKey))
     }
 
-    private fun dismissDeviceUntilOnline(dev: WebDevice) {
+    private fun deleteDevicePermanently(dev: WebDevice) {
         val keys = getDeviceKeys(dev)
-        dismissedUntilOnlineKeys.addAll(keys)
+        permanentlyDeletedDeviceKeys.addAll(keys)
         hiddenDeviceKeys.removeAll(keys)
+        deletedDeviceStore.saveDeletedKeys(permanentlyDeletedDeviceKeys)
+
         Toast.makeText(
             this,
-            "已删除设备「${dev.deviceName}」的界面显示，再次上线前不再显示",
+            "已删除设备「${dev.deviceName}」",
             Toast.LENGTH_SHORT
         ).show()
         renderAll()
@@ -237,7 +229,7 @@ class MainActivity : Activity(), ChatServerListener {
     }
 
     private fun formatCompactFileLabel(sc: FileShortcut?): String {
-        val name = sc?.displayName ?: ""
+        val name = sc?.displayName ?: return "文件"
         val dot = name.lastIndexOf('.')
         if (dot > 0 && dot < name.length - 1) {
             val ext = name.slice(dot + 1 until name.length)
@@ -264,14 +256,16 @@ class MainActivity : Activity(), ChatServerListener {
     private fun showClearCacheDialog() {
         AlertDialog.Builder(this)
             .setTitle("清除缓存与记录")
-            .setMessage("将清空聊天记录、快捷方式索引与预览缓存（保留已授权设备配置，不会删除手机原始文件），是否继续？")
+            .setMessage("将清空聊天记录、快捷方式索引与预览缓存(保留已授权设备配置,不会删除手机原始文件),是否继续?")
             .setPositiveButton("清除缓存") { _, _ ->
                 runIo {
                     server.clearAllCache()
                     runOnUiThread {
                         seenTimeMap.clear()
-                        dismissedUntilOnlineKeys.clear()
+                        permanentlyDeletedDeviceKeys.clear()
+                        deletedDeviceStore.clear()
                         Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
+                        renderAll()
                     }
                 }
             }
@@ -315,7 +309,6 @@ class MainActivity : Activity(), ChatServerListener {
             .takeLast(60)
             .let { if (it.lowercase().endsWith(".apk")) it else "${sc.fileId}.apk" }
         val targetFile = File(apkDir, "${sc.fileId}_$safeName")
-
         val raw = sc.sourceUriOrPath
         val srcUri = if (raw.startsWith("/")) Uri.fromFile(File(raw)) else Uri.parse(raw)
 
@@ -390,7 +383,7 @@ class MainActivity : Activity(), ChatServerListener {
                     )
                     true
                 }.getOrDefault(false)
-                if (!ok) {
+                if (ok) {
                     Toast.makeText(this, "请在系统设置中允许安装未知应用", Toast.LENGTH_SHORT).show()
                 }
                 return
@@ -402,7 +395,7 @@ class MainActivity : Activity(), ChatServerListener {
             val cachedApk = materializeApkToCache(sc)
             runOnUiThread {
                 if (cachedApk == null) {
-                    Toast.makeText(this, "无法读取 APK 文件，安装已取消", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "无法读取APK文件,安装已取消", Toast.LENGTH_SHORT).show()
                 } else {
                     launchSystemInstaller(cachedApk)
                 }
@@ -514,6 +507,7 @@ class MainActivity : Activity(), ChatServerListener {
                     }
                 } != null && tmpFile.length() > 0L
             }.getOrDefault(false)
+
             runOnUiThread { onReady(if (ok) tmpFile else null) }
         }
     }
@@ -541,7 +535,6 @@ class MainActivity : Activity(), ChatServerListener {
                 }
             }
             container.addView(videoView)
-
             AlertDialog.Builder(this)
                 .setTitle(sc.displayName)
                 .setView(container)
@@ -576,7 +569,7 @@ class MainActivity : Activity(), ChatServerListener {
             }
 
             val tv = TextView(this).apply {
-                text = "正在播放：${sc.displayName}"
+                text = "正在播放:${sc.displayName}"
                 setPadding(24, 24, 24, 24)
             }
             AlertDialog.Builder(this)
@@ -622,7 +615,6 @@ class MainActivity : Activity(), ChatServerListener {
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
         val statusBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
         targetView.setPadding(basePad, basePad + statusBarPx, basePad, basePad)
-
         targetView.setOnApplyWindowInsetsListener { v, insets ->
             val topInset = runCatching {
                 val method = insets.javaClass.getMethod("getSystemWindowInsetTop")
@@ -638,10 +630,9 @@ class MainActivity : Activity(), ChatServerListener {
         super.onResume()
         if (!server.isRunning()) {
             server.start()
+            refreshLanAddressBanner()
+            renderAll()
         }
-        refreshLanAddressBanner()
-        renderAll()
-
         val waitingApk = pendingInstallShortcut
         if (waitingApk != null) {
             val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
@@ -670,7 +661,6 @@ class MainActivity : Activity(), ChatServerListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
-
         if (requestCode == pickFileRequestCode) {
             val uri = data.data ?: return
             val takeFlags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
@@ -696,7 +686,7 @@ class MainActivity : Activity(), ChatServerListener {
                 runOnUiThread {
                     Toast.makeText(
                         this,
-                        if (ok) "已导出: ${sc.displayName}" else "导出失败",
+                        if (ok) "已导出:${sc.displayName}" else "导出失败",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -712,10 +702,10 @@ class MainActivity : Activity(), ChatServerListener {
                 if (c.moveToFirst()) {
                     val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !c.isNull(nameIdx)) {
+                    if (nameIdx > 0 && !c.isNull(nameIdx)) {
                         name = c.getString(nameIdx)
                     }
-                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                    if (sizeIdx > 0 && !c.isNull(sizeIdx)) {
                         size = c.getLong(sizeIdx)
                     }
                 }
@@ -732,8 +722,8 @@ class MainActivity : Activity(), ChatServerListener {
             f.inputStream()
         } else {
             runCatching { contentResolver.openInputStream(srcUri) }.getOrNull()
-        } ?: return false
-
+                ?: return false
+        }
         return inp.use { input ->
             contentResolver.openOutputStream(dstUri)?.use { output ->
                 val buf = ByteArray(16384)
@@ -751,7 +741,7 @@ class MainActivity : Activity(), ChatServerListener {
     private fun refreshLanAddressBanner() {
         val ips = LanAddressProvider.getLocalIpv4Addresses(this)
         if (ips.isEmpty()) {
-            tvLanInfo.text = "未检测到局域网 IP（请连接 Wi-Fi 或开启热点）"
+            tvLanInfo.text = "未检测到局域网IP(请连接 Wi-Fi 或开启热点)"
             return
         }
         val primaryIp = ips.first()
@@ -761,27 +751,23 @@ class MainActivity : Activity(), ChatServerListener {
         } else {
             ""
         }
-        val extraIps = if (ips.size > 1) " (其他: ${ips.drop(1).joinToString(",")})" else ""
+        val extraIps = if (ips.size > 1) "(其他:${ips.drop(1).joinToString(",")})" else ""
         tvLanInfo.text = "$httpUrl$httpsPart$extraIps"
     }
 
     private fun renderAll() {
-        val devices = store.listDevices()
-        syncDismissedDevicesWithOnlineState(devices)
+        val devices = store.listDevices().filterNot { isDevicePermanentlyDeleted(it) }
         renderDevices(devices)
         renderMessages()
     }
 
-    private fun renderDevices(devices: List<WebDevice> = store.listDevices()) {
-        syncDismissedDevicesWithOnlineState(devices)
+    private fun renderDevices(devices: List<WebDevice> = store.listDevices().filterNot { isDevicePermanentlyDeleted(it) }) {
         deviceStrip.removeAllViews()
-        val list = devices.filter { !isDeviceDismissed(it) }
-
         val serverHidden = hiddenDeviceKeys.contains("SERVER")
         val serverTheme = getThemeBySender(SenderSide.SERVER, "", "服务端")
         val serverChip = TextView(this).apply {
-            val eye = if (serverHidden) "🙈" else "👁"
-            val hiddenTag = if (serverHidden) " [已隐藏]" else ""
+            val eye = if (serverHidden) "" else ""
+            val hiddenTag = if (serverHidden) "[已隐藏]" else ""
             text = "$eye 服务端$hiddenTag"
             textSize = 12f
             alpha = if (serverHidden) 0.58f else 1.0f
@@ -789,8 +775,8 @@ class MainActivity : Activity(), ChatServerListener {
             background = GradientDrawable().apply {
                 cornerRadius = 24f
                 setColor(serverTheme.bgColor)
+                setPadding(24, 12, 24, 12)
             }
-            setPadding(24, 12, 24, 12)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -803,9 +789,9 @@ class MainActivity : Activity(), ChatServerListener {
         }
         deviceStrip.addView(serverChip)
 
-        if (list.isEmpty()) {
+        if (devices.isEmpty()) {
             val emptyTv = TextView(this).apply {
-                text = "暂无网页设备接入（点设备名显隐，长按/右击设备名可管理）"
+                text = "暂无网页设备接入(点设备名显隐,长按/右击设备名可管理)"
                 textSize = 12f
                 setTextColor(Color.parseColor("#6B7280"))
             }
@@ -813,12 +799,12 @@ class MainActivity : Activity(), ChatServerListener {
             return
         }
 
-        list.forEach { dev ->
+        devices.forEach { dev ->
             val devKey = dev.deviceId.ifBlank { dev.deviceName }
             val isHidden = hiddenDeviceKeys.contains(devKey)
             val theme = getThemeBySender(SenderSide.WEB, dev.deviceId, dev.deviceName)
             val chip = TextView(this).apply {
-                val eye = if (isHidden) "🙈" else "👁"
+                val eye = if (isHidden) "" else ""
                 val stateTag = when {
                     isHidden -> "[已隐藏]"
                     dev.status == AuthStatus.REVOKED -> "[已移除]"
@@ -826,22 +812,21 @@ class MainActivity : Activity(), ChatServerListener {
                     dev.online -> "[在线]"
                     else -> "[离线]"
                 }
-                text = "$eye ${dev.deviceName} $stateTag"
+                text = "$eye ${dev.deviceName}$stateTag"
                 textSize = 12f
                 alpha = if (isHidden) 0.58f else 1.0f
                 setTextColor(theme.textColor)
                 background = GradientDrawable().apply {
                     cornerRadius = 24f
                     setColor(theme.bgColor)
+                    setPadding(24, 12, 24, 12)
                 }
-                setPadding(24, 12, 24, 12)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
                     marginEnd = 14
                 }
-
                 setOnClickListener {
                     toggleDeviceHidden(devKey, dev.deviceName)
                 }
@@ -861,7 +846,7 @@ class MainActivity : Activity(), ChatServerListener {
         }
         actions.add("重命名设备")
         if (dev.status != AuthStatus.REVOKED) {
-            actions.add("删除授权（需重新配对）")
+            actions.add("删除授权(需重新配对)")
         }
         actions.add("删除设备")
 
@@ -871,8 +856,8 @@ class MainActivity : Activity(), ChatServerListener {
                 when (actions[which]) {
                     "授权接入" -> runIo { server.approveDevice(dev.deviceId) }
                     "重命名设备" -> showRenameDeviceDialog(dev)
-                    "删除授权（需重新配对）" -> runIo { server.revokeDevice(dev.deviceId) }
-                    "删除设备" -> dismissDeviceUntilOnline(dev)
+                    "删除授权(需重新配对)" -> runIo { server.revokeDevice(dev.deviceId) }
+                    "删除设备" -> deleteDevicePermanently(dev)
                 }
             }
             .show()
@@ -898,9 +883,7 @@ class MainActivity : Activity(), ChatServerListener {
 
     private fun renderMessages() {
         chatContainer.removeAllViews()
-        val allMsgs = store.getMessages().filter { msg ->
-            !isMsgDeviceDismissed(msg)
-        }
+        val allMsgs = store.getMessages().filterNot { isMsgDeviceDeleted(it) }
         val visibleMsgs = allMsgs.filter { msg ->
             !hiddenDeviceKeys.contains(getMsgDeviceKey(msg))
         }
@@ -908,7 +891,7 @@ class MainActivity : Activity(), ChatServerListener {
 
         if (visibleMsgs.isEmpty() && allMsgs.isNotEmpty()) {
             val emptyTip = TextView(this).apply {
-                text = "当前所有设备消息均已隐藏，点击顶部设备名可恢复显示"
+                text = "当前所有设备消息均已隐藏,点击顶部设备名可恢复显示"
                 textSize = 12f
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#6B7280"))
@@ -952,14 +935,14 @@ class MainActivity : Activity(), ChatServerListener {
             }
 
             val senderLabel = TextView(this).apply {
-                text = "👁 $senderText"
+                text = "$senderText"
                 textSize = 11f
                 setTextColor(senderTheme.textColor)
                 background = GradientDrawable().apply {
                     cornerRadius = 18f
                     setColor(senderTheme.bgColor)
+                    setPadding(14, 4, 14, 4)
                 }
-                setPadding(14, 4, 14, 4)
                 setOnClickListener {
                     toggleDeviceHidden(devKey, senderText)
                 }
@@ -991,8 +974,8 @@ class MainActivity : Activity(), ChatServerListener {
                 background = GradientDrawable().apply {
                     cornerRadius = 22f
                     setColor(bubbleTheme.bgColor)
+                    setPadding(24, 18, 24, 18)
                 }
-                setPadding(24, 18, 24, 18)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1049,7 +1032,6 @@ class MainActivity : Activity(), ChatServerListener {
         val w = bounds.outWidth
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) return null
-
         var sample = 1
         while (w / sample > maxSide || h / sample > maxSide) {
             sample *= 2
@@ -1108,7 +1090,6 @@ class MainActivity : Activity(), ChatServerListener {
         val isText = mime.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".md") ||
             lower.endsWith(".json") || lower.endsWith(".log") || lower.endsWith(".csv")
         val isOffice = lower.endsWith(".docx") || lower.endsWith(".xlsx")
-
         if (isText || isOffice) {
             val previewTv = TextView(this).apply {
                 text = "加载预览中..."
@@ -1121,7 +1102,9 @@ class MainActivity : Activity(), ChatServerListener {
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8) }
+                ).apply {
+                    topMargin = dp(8)
+                }
                 layoutParams = lp
             }
             bubble.addView(previewTv)

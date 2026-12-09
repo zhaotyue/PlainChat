@@ -262,8 +262,6 @@ class MainActivity : Activity(), ChatServerListener {
                     server.clearAllCache()
                     runOnUiThread {
                         seenTimeMap.clear()
-                        permanentlyDeletedDeviceKeys.clear()
-                        deletedDeviceStore.clear()
                         Toast.makeText(this, "已清理缓存与记录", Toast.LENGTH_SHORT).show()
                         renderAll()
                     }

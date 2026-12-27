@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PlainChat</string>
+    <string name="status_starting">正在启动本地服务...</string>
+    <string name="status_no_lan">未检测到局域网 IP（请连接 Wi-Fi 或开启热点）</string>
+    <string name="btn_refresh">刷新</string>
+    <string name="btn_copy_url">复制</string>
+    <string name="btn_attach">文件</string>
+    <string name="btn_send">发送</string>
+    <string name="hint_message">输入消息（或长按发送传文件）...</string>
+    <string name="empty_devices">暂无网页设备接入 · 点击设备名可显隐，长按可管理</string>
+    <string name="empty_chat_title">局域网互传已就绪</string>
+    <string name="empty_chat_subtitle">在同一 Wi-Fi 或热点下，使用电脑或手机浏览器打开上方地址即可互发文字与文件。</string>
+    <string name="empty_chat_hidden">当前所有设备消息均已隐藏，点击顶部设备名可恢复显示</string>
+    <string name="label_server">服务端</string>
+    <string name="dialog_clear_title">清除缓存与记录</string>
+    <string name="dialog_clear_message">将清空聊天记录、文件快捷索引与预览缓存（保留已授权设备配置，不会删除手机原始文件），是否继续？</string>
+    <string name="dialog_clear_confirm">清除缓存</string>
+    <string name="dialog_cancel">取消</string>
+    <string name="dialog_close">关闭</string>
+    <string name="dialog_save">保存</string>
+    <string name="dialog_message_actions">消息操作</string>
+    <string name="dialog_rename_title">重命名网页设备</string>
+    <string name="action_copy_text">复制文本</string>
+    <string name="action_preview">预览内容</string>
+    <string name="action_export">导出/保存文件</string>
+    <string name="action_recall">撤回</string>
+    <string name="action_delete">删除</string>
+    <string name="action_approve">授权接入</string>
+    <string name="action_rename">重命名设备</string>
+    <string name="action_revoke">删除授权（需重新配对）</string>
+    <string name="action_delete_device">删除设备</string>
+    <string name="toast_copied">已复制</string>
+    <string name="toast_copy_failed">复制失败</string>
+    <string name="toast_url_copied">已复制局域网访问地址</string>
+    <string name="toast_cache_cleared">已清理缓存与记录</string>
+    <string name="toast_picker_error">无法打开文件选择器</string>
+    <string name="toast_export_error">无法创建导出文件</string>
+    <string name="toast_preview_unsupported">该文件类型暂不支持直接预览，请长按导出查看</string>
+    <string name="toast_apk_export_hint">为符合应用合规策略，不支持直接安装 APK；已改为导出保存文件</string>
+</resources>

@@ -1,0 +1,263 @@
+name: Build Slim APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "应用显示名称（默认 PlainChat）"
+        required: true
+        default: "PlainChat"
+        type: string
+      package_name:
+        description: "应用包名（留空或保持默认则沿用项目内置包名）"
+        required: false
+        default: "com.aistudio.plainchat.kxmprq"
+        type: string
+      build_type:
+        description: "构建类型（未配置正式签名 Secrets 时选择 release 会自动回退 debug）"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      icon_path:
+        description: "可选自定义图标路径（留空则使用项目内置 PlainChat 自适应图标）"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate inputs and apply overrides
+        shell: bash
+        env:
+          INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
+          INPUT_PKG_NAME: ${{ github.event.inputs.package_name }}
+        run: |
+          for req in "settings.gradle.kts" "build.gradle.kts" "app/build.gradle.kts"; do
+            if [ ! -f "$req" ]; then
+              echo "错误：缺少构建文件 $req"
+              exit 1
+            fi
+          done
+
+          python3 - << 'PYEOF'
+          import os
+          import re
+          import sys
+          import xml.sax.saxutils as saxutils
+
+          app_name = os.environ.get("INPUT_APP_NAME", "").strip()
+          pkg_name = os.environ.get("INPUT_PKG_NAME", "").strip()
+
+          if pkg_name:
+              forbidden = {
+                  "in", "is", "fun", "object", "class", "interface", "val", "var",
+                  "when", "typealias", "as", "break", "continue", "do", "else",
+                  "false", "for", "if", "null", "return", "super", "this", "throw",
+                  "true", "try", "while", "data", "sealed", "annotation", "companion",
+                  "inner", "enum", "suspend", "value", "internal", "lateinit",
+                  "vararg", "crossinline", "noinline", "reified", "out",
+                  "abstract", "assert", "boolean", "byte", "case", "catch", "char",
+                  "const", "default", "double", "extends", "final", "finally",
+                  "float", "goto", "implements", "import", "instanceof", "int",
+                  "long", "native", "new", "package", "private", "protected",
+                  "public", "short", "static", "strictfp", "switch", "synchronized",
+                  "throws", "transient", "void", "volatile",
+              }
+              parts = pkg_name.split(".")
+              if len(parts) < 2:
+                  print(f"错误：包名格式不合法 ({pkg_name})，至少需要两级包名", file=sys.stderr)
+                  sys.exit(1)
+              for seg in parts:
+                  if not re.match(r"^[a-z][a-z0-9_]*$", seg) or seg in forbidden:
+                      print(f"错误：包名段不合法或为关键字 ({seg})", file=sys.stderr)
+                      sys.exit(1)
+
+              gradle_path = "app/build.gradle.kts"
+              with open(gradle_path, "r", encoding="utf-8") as f:
+                  g = f.read()
+              updated = re.sub(
+                  r'(applicationId\s*=\s*")[^"]+(")',
+                  rf'\g<1>{pkg_name}\g<2>',
+                  g,
+                  count=1,
+              )
+              if updated != g:
+                  with open(gradle_path, "w", encoding="utf-8", newline="\n") as f:
+                      f.write(updated)
+                  print(f"已更新 applicationId -> {pkg_name}")
+
+          if app_name:
+              strings_path = "app/src/main/res/values/strings.xml"
+              if os.path.isfile(strings_path):
+                  escaped = saxutils.escape(app_name).replace("'", "\\'")
+                  with open(strings_path, "r", encoding="utf-8") as f:
+                      s = f.read()
+                  updated = re.sub(
+                      r'(<string\b[^>]*\bname="app_name"[^>]*>).*?(</string>)',
+                      lambda m: f"{m.group(1)}{escaped}{m.group(2)}",
+                      s,
+                      count=1,
+                      flags=re.DOTALL,
+                  )
+                  with open(strings_path, "w", encoding="utf-8", newline="\n") as f:
+                      f.write(updated)
+                  print(f"已更新 app_name -> {app_name}")
+          PYEOF
+
+      - name: Apply optional custom icon
+        shell: bash
+        env:
+          ICON_SRC: ${{ github.event.inputs.icon_path }}
+        run: |
+          if [ -z "$ICON_SRC" ]; then
+            echo "未指定自定义图标，使用项目内置自适应图标。"
+            exit 0
+          fi
+          REPO_ROOT=$(pwd -P)
+          ABS_SRC=$(realpath -e "$ICON_SRC")
+          case "$ABS_SRC" in
+            "$REPO_ROOT"/*) ;;
+            *)
+              echo "错误：图标路径必须位于当前仓库目录内: $ICON_SRC"
+              exit 1
+              ;;
+          esac
+          if ! command -v convert >/dev/null 2>&1; then
+            echo "提示：未检测到 ImageMagick convert，正在安装..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          fi
+          for spec in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dir="app/src/main/res/mipmap-${spec%:*}"
+            size="${spec#*:}"
+            mkdir -p "$dir"
+            convert "$ICON_SRC" -resize "${size}x${size}!" "PNG32:$dir/ic_launcher.png"
+            radius=$((size / 2))
+            convert "$ICON_SRC" -resize "${size}x${size}!" \
+              \( -size "${size}x${size}" xc:none -fill white -draw "circle $radius,$radius $radius,0" \) \
+              -alpha set -compose DstIn -composite "PNG32:$dir/ic_launcher_round.png"
+          done
+          rm -f app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml
+          echo "已应用自定义图标: $ICON_SRC"
+
+      - name: Prepare signing keystores
+        id: signing
+        shell: bash
+        env:
+          INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "1" > .ci-temp-debug-ks
+              echo "已从 debug.keystore.base64 还原 debug.keystore。"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "1" > .ci-temp-debug-ks
+              echo "已生成临时 debug.keystore。"
+            fi
+          fi
+
+          EFFECTIVE_STORE_PASS="${STORE_PASSWORD:-$KEYSTORE_PASSWORD}"
+          if [ "$INPUT_BUILD_TYPE" = "release" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$EFFECTIVE_STORE_PASS" ] && [ -n "$KEY_PASSWORD" ]; then
+            python3 - << 'PYEOF'
+          import base64
+          import os
+          raw = os.environ["KEYSTORE_BASE64"].strip()
+          with open("my-upload-key.jks", "wb") as f:
+              f.write(base64.b64decode(raw))
+          with open(".ci-temp-release-ks", "w", encoding="utf-8") as f:
+              f.write("1\n")
+          PYEOF
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "artifact_mode=release" >> "$GITHUB_OUTPUT"
+            echo "已配置正式 Release 签名。"
+          else
+            if [ "$INPUT_BUILD_TYPE" = "release" ]; then
+              echo "提示：未检测到完整的正式签名 Secrets（KEYSTORE_BASE64 / STORE_PASSWORD 或 KEYSTORE_PASSWORD / KEY_PASSWORD），将构建 debug 签名 APK。"
+            fi
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "artifact_mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK and collect artifacts
+        shell: bash
+        env:
+          INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
+          GRADLE_TASK: ${{ steps.signing.outputs.gradle_task }}
+          ARTIFACT_MODE: ${{ steps.signing.outputs.artifact_mode }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew "$GRADLE_TASK" --no-daemon
+
+          OUT_DIR="app/build/outputs/apk/$ARTIFACT_MODE"
+          rm -rf artifacts-out
+          mkdir -p artifacts-out
+          python3 - "$INPUT_APP_NAME" "$ARTIFACT_MODE" "$OUT_DIR" << 'PYEOF'
+          import glob
+          import os
+          import re
+          import shutil
+          import sys
+
+          app_name, mode, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+          safe_name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", app_name.strip())
+          safe_name = re.sub(r"\s+", "_", safe_name)
+          safe_name = re.sub(r"_+", "_", safe_name).strip("_") or "PlainChat"
+
+          apks = sorted(glob.glob(os.path.join(out_dir, "*.apk")))
+          if not apks:
+              print(f"错误：在 {out_dir} 下未找到 APK 文件", file=sys.stderr)
+              sys.exit(1)
+
+          for apk in apks:
+              base = os.path.basename(apk)
+              dst = os.path.join("artifacts-out", f"{safe_name}_{mode}_{base}")
+              shutil.copy2(apk, dst)
+              print(f"{dst} ({os.path.getsize(dst)} bytes)")
+          PYEOF
+
+      - name: Clean up temporary signing files
+        if: always()
+        shell: bash
+        run: |
+          if [ -f ".ci-temp-release-ks" ]; then
+            rm -f my-upload-key.jks .ci-temp-release-ks
+          fi
+          if [ -f ".ci-temp-debug-ks" ]; then
+            rm -f debug.keystore .ci-temp-debug-ks
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-output
+          path: artifacts-out/*.apk
+          if-no-files-found: error

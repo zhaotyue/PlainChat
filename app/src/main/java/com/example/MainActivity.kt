@@ -90,18 +90,15 @@ class MainActivity : Activity(), ChatServerListener {
             webHtmlProvider = { WebChatPage.buildHtml(appTitle) }
         )
 
-        findViewById<Button>(R.id.btnCopyUrl).setOnClickListener {
+        tvLanInfo.setOnClickListener {
             if (currentPrimaryUrl.isNotEmpty()) {
                 copyText(currentPrimaryUrl, getString(R.string.toast_url_copied))
             } else {
                 refreshLanAddressBanner()
             }
         }
-        findViewById<Button>(R.id.btnRefreshIp).setOnClickListener {
+        findViewById<View>(R.id.btnRefreshIp).setOnClickListener {
             refreshLanAddressBanner()
-        }
-        findViewById<Button>(R.id.btnAttach).setOnClickListener {
-            openFilePickerForSend()
         }
 
         val blankLongClick = View.OnLongClickListener {
